@@ -1,0 +1,16 @@
+# Model registry. All open-source / open-weight. Swap here, no code change.
+
+llm:
+  primary:  meta-llama/Llama-3.3-70B-Instruct   # grounded generation, debate judge
+  small:    meta-llama/Llama-3.1-8B-Instruct    # cheap tier, verifier, router
+  alt:      Qwen/Qwen2.5-72B-Instruct
+
+embedding:
+  model:    BAAI/bge-m3        # dense + sparse + multilingual (Hindi/regional)
+  dim:      1024
+
+reranker:
+  model:    BAAI/bge-reranker-v2-m3   # cross-encoder
+
+nli:
+  model:    MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli  # faithfulness check

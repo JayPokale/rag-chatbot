@@ -1,0 +1,110 @@
+"""Faithfulness verifier — always on.
+
+Checks the answer is grounded in the retrieved context. The critic judges ONLY
+against that context (never its own knowledge of the law), and any flag that does
+not map back to a real sentence in the answer is dropped. That filter is what
+makes a small critic safe: it strips the model's own inventions, rewrites, and
+outside-law opinions, leaving only genuine "this claim is not in the sources"
+findings. Flags are surfaced, never silently dropped — tax law needs a paper trail.
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Optional
+
+from ..config import get_settings
+from .client import get_llm
+
+_CRITIC = """You verify whether an ANSWER is grounded in the provided CONTEXT.
+Your only task: find sentences in the ANSWER whose factual claim is absent from the CONTEXT.
+
+RULES:
+- Judge ONLY against the CONTEXT below. Never use outside knowledge of GST or any law.
+- Paraphrasing, summarising, or combining several context blocks counts as SUPPORTED.
+- A claim carrying a marker [n] whose context block contains that claim is SUPPORTED.
+- Do NOT rewrite, correct, or comment on the answer. Do NOT suggest a better answer.
+- Flag a sentence ONLY when its factual claim appears nowhere in the CONTEXT.
+
+Return STRICT JSON and nothing else:
+{{"unsupported": ["<sentence copied verbatim from the ANSWER>", ...]}}
+If every sentence is grounded, return {{"unsupported": []}}.
+
+CONTEXT:
+{ctx}
+
+ANSWER:
+{ans}"""
+
+
+def _sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[.;:])\s+|\n+", text)
+    return [s.strip() for s in parts if len(s.strip()) > 15]
+
+
+def _words(s: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]{3,}", s.lower()))
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def _lexical_support(sentence: str, context: str) -> float:
+    toks = _words(sentence)
+    if not toks:
+        return 1.0
+    return len(toks & _words(context)) / len(toks)
+
+
+def _parse_unsupported(raw: str) -> Optional[list[str]]:
+    """Extract the JSON object from the critic reply. None if unparseable."""
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(0))
+    except Exception:
+        return None
+    items = data.get("unsupported")
+    if not isinstance(items, list):
+        return None
+    return [str(x) for x in items]
+
+
+def _real_flags(flagged: list[str], answer: str, threshold: float) -> list[str]:
+    """Keep only flags that map to an actual answer sentence — drops critic inventions."""
+    ans_sents = _sentences(answer)
+    kept = []
+    for f in flagged:
+        fw = _words(f)
+        if fw and any(_jaccard(fw, _words(s)) >= threshold for s in ans_sents):
+            kept.append(f.strip())
+    return kept
+
+
+def verify(answer: str, context: str) -> dict:
+    """Return {'ok': bool, 'unsupported': [...], 'method': str}."""
+    if not answer.strip():
+        return {"ok": True, "unsupported": [], "method": "empty"}
+
+    llm = get_llm()
+    if llm.is_real:
+        cfg = get_settings()
+        model = cfg.p("verifier", "model", default="small")
+        threshold = float(cfg.p("verifier", "fuzzy_threshold", default=0.6))
+        raw = llm.complete(
+            _CRITIC.format(ctx=context, ans=answer),
+            model=model, temperature=0.0, max_tokens=500,
+        )
+        flagged = _parse_unsupported(raw)
+        if flagged is not None:
+            real = _real_flags(flagged, answer, threshold)
+            return {"ok": not real, "unsupported": real, "method": "llm_critic"}
+        # unparseable critic reply -> fall through to the lexical heuristic below
+
+    sentences = _sentences(answer)
+    unsupported = [s for s in sentences if _lexical_support(s, context) < 0.3]
+    return {"ok": not unsupported, "unsupported": unsupported, "method": "lexical_heuristic"}

@@ -1,0 +1,38 @@
+"""Hybrid retrieval: dense (semantic) + sparse (exact section/notification IDs)
+fused with Reciprocal Rank Fusion. Bitemporal metadata filter applied."""
+from __future__ import annotations
+
+from typing import Optional
+
+from ..config import get_settings
+from ..embeddings import get_embedder
+from ..schema import RetrievalHit
+from ..vectorstore import get_store
+
+
+def _rrf(rank_lists: list[list[RetrievalHit]], k: int = 60) -> list[RetrievalHit]:
+    scores: dict[str, float] = {}
+    best: dict[str, RetrievalHit] = {}
+    for hits in rank_lists:
+        for rank, h in enumerate(hits):
+            cid = h.chunk.chunk_id
+            scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank + 1)
+            best.setdefault(cid, h)
+    fused = []
+    for cid, sc in scores.items():
+        h = best[cid]
+        fused.append(RetrievalHit(chunk=h.chunk, score=sc, source="hybrid"))
+    fused.sort(key=lambda x: x.score, reverse=True)
+    return fused
+
+
+def hybrid_retrieve(query: str, flt: Optional[dict] = None, top_k: Optional[int] = None):
+    s = get_settings()
+    top_k = top_k or s.p("retrieval", "hybrid_top_k", default=40)
+    emb = get_embedder()
+    store = get_store()
+
+    dense_vec, sparse_vec = emb.encode([query])
+    dense_hits = store.search_dense(dense_vec[0], top_k, flt)
+    sparse_hits = store.search_sparse(sparse_vec[0], top_k, flt)
+    return _rrf([dense_hits, sparse_hits])[:top_k]

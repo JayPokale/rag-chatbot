@@ -1,0 +1,33 @@
+.PHONY: install install-ml up down init ingest serve test demo
+
+VENV=.venv/bin
+
+install:
+	python3 -m venv .venv
+	$(VENV)/pip install -U pip
+	$(VENV)/pip install -r requirements.txt
+	$(VENV)/pip install -e .
+
+install-ml:
+	$(VENV)/pip install -r requirements-ml.txt
+
+up:
+	docker compose -f docker/docker-compose.yml up -d
+
+down:
+	docker compose -f docker/docker-compose.yml down
+
+init:
+	$(VENV)/python scripts/init_db.py
+
+ingest:
+	$(VENV)/python scripts/ingest.py
+
+serve:
+	$(VENV)/uvicorn gst_rag.api.main:app --reload --port 8000
+
+test:
+	$(VENV)/pytest
+
+demo:
+	$(VENV)/python scripts/demo_query.py "What is the GST treatment of input tax credit for motor vehicles?"

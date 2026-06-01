@@ -1,0 +1,26 @@
+[
+  {
+    "hsn_code": "2523",
+    "description": "Portland cement, aluminous cement, slag cement",
+    "cgst": 14.0, "sgst": 14.0, "igst": 28.0, "cess": 0.0,
+    "effective_date": "2017-07-01",
+    "notification_ref": "01/2017-Central Tax (Rate)",
+    "source_url": "https://cbic-gst.gov.in/gst-goods-services-rates.html"
+  },
+  {
+    "hsn_code": "8703",
+    "description": "Motor cars and other motor vehicles for transport of persons",
+    "cgst": 14.0, "sgst": 14.0, "igst": 28.0, "cess": 17.0,
+    "effective_date": "2017-07-01",
+    "notification_ref": "01/2017-Central Tax (Rate)",
+    "source_url": "https://cbic-gst.gov.in/gst-goods-services-rates.html"
+  },
+  {
+    "hsn_code": "9963",
+    "description": "Accommodation, food and beverage services (restaurant)",
+    "cgst": 2.5, "sgst": 2.5, "igst": 5.0, "cess": 0.0,
+    "effective_date": "2019-10-01",
+    "notification_ref": "20/2019-Central Tax (Rate)",
+    "source_url": "https://cbic-gst.gov.in/gst-goods-services-rates.html"
+  }
+]

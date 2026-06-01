@@ -1,0 +1,16 @@
+[project]
+name = "gst-rag"
+version = "0.2.0"
+description = "Open-source bitemporal multi-route RAG for Indian GST"
+requires-python = ">=3.11"
+readme = "README.md"
+
+[tool.setuptools.packages.find]
+include = ["gst_rag*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100

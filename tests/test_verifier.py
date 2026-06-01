@@ -1,0 +1,67 @@
+"""Verifier tests: JSON parsing, hallucination filtering, lexical fallback.
+
+The point of the verifier rewrite is that a flag only survives if it maps back to
+a real sentence in the answer — so the critic cannot inject its own legal opinions
+or rewrites. These tests pin that behaviour without hitting the network.
+"""
+from __future__ import annotations
+
+from gst_rag.llm import verifier
+from gst_rag.llm.verifier import _parse_unsupported, _real_flags, verify
+
+
+class _FakeLLM:
+    """Offline LLM so verify() takes the lexical path deterministically."""
+
+    is_real = False
+
+    def complete(self, *a, **k):  # pragma: no cover - never called when is_real False
+        raise AssertionError("offline verifier must not call the LLM")
+
+
+def test_parse_unsupported_clean_json():
+    assert _parse_unsupported('{"unsupported": []}') == []
+    assert _parse_unsupported('{"unsupported": ["a claim", "b claim"]}') == ["a claim", "b claim"]
+
+
+def test_parse_unsupported_embedded_in_prose():
+    raw = 'Here is my review:\n{"unsupported": ["x"]}\nThanks.'
+    assert _parse_unsupported(raw) == ["x"]
+
+
+def test_parse_unsupported_garbage_returns_none():
+    assert _parse_unsupported("the answer looks fine to me") is None
+    assert _parse_unsupported('{"unsupported": "not a list"}') is None
+
+
+def test_real_flags_drops_critic_invention():
+    answer = "Input tax credit on motor vehicles is blocked under section 17 [1]."
+    # a flag that IS a real answer sentence survives
+    real = _real_flags(["Input tax credit on motor vehicles is blocked under section 17"], answer, 0.6)
+    assert real
+    # a flag the critic invented (not in the answer) is dropped
+    invented = _real_flags(["Rule 36 is superseded by Rule 42 per the GST Act"], answer, 0.6)
+    assert invented == []
+
+
+def test_verify_empty_answer_is_ok():
+    assert verify("", "any context")["ok"] is True
+    assert verify("   ", "ctx")["method"] == "empty"
+
+
+def test_verify_lexical_path_grounded(monkeypatch):
+    monkeypatch.setattr(verifier, "get_llm", lambda: _FakeLLM())
+    ctx = "Input tax credit on motor vehicles for transport of persons is blocked under section 17."
+    ans = "Input tax credit on motor vehicles is blocked under section 17."
+    out = verify(ans, ctx)
+    assert out["method"] == "lexical_heuristic"
+    assert out["ok"] is True
+
+
+def test_verify_lexical_path_flags_ungrounded(monkeypatch):
+    monkeypatch.setattr(verifier, "get_llm", lambda: _FakeLLM())
+    ctx = "Section 17 lists blocked credits for motor vehicles."
+    ans = "Exporters receive a sovereign zircon subsidy under maritime tariff schedule nine."
+    out = verify(ans, ctx)
+    assert out["ok"] is False
+    assert out["unsupported"]

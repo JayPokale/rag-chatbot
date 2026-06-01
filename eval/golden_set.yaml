@@ -1,0 +1,18 @@
+# Golden eval set — gates every pipeline change (RAGAS: faithfulness, context recall).
+- question: "What is the GST treatment of input tax credit for motor vehicles?"
+  expected_route: provision
+  must_cite: ["17(5)"]
+  must_mention: ["blocked", "thirteen", "further supply", "transportation of passengers"]
+
+- question: "What is the GST rate on cement HSN 2523?"
+  expected_route: rate
+  must_mention: ["28"]
+
+- question: "ITC eligibility conditions for input tax credit"
+  expected_route: provision
+  must_cite: ["16"]
+  must_mention: ["tax invoice", "received the goods", "return"]
+
+- question: "ITC on a 7-seater car used for employee transportation if conditions met"
+  expected_route: multi_hop
+  must_cite: ["17(5)", "16"]

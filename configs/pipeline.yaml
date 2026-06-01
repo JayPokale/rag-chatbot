@@ -1,0 +1,41 @@
+# Tunable pipeline knobs. Loaded by gst_rag.config.
+
+retrieval:
+  hybrid_top_k: 40          # candidates from BM25 ⊕ dense
+  rerank_top_n: 6           # kept after cross-encoder
+  dense_weight: 0.6         # RRF / weighted fusion
+  sparse_weight: 0.4
+  small_to_big: true        # search small chunks, feed parent sections
+  graph_hops: 2             # cross-ref expansion depth
+
+chunking:
+  max_tokens: 700           # atomic legal unit ceiling
+  overlap_tokens: 80
+  inject_parent_header: true
+  keep_tables_whole: true
+
+confidence:
+  threshold: 0.45           # below → abstain
+  spread_min: 0.05          # top1-top2 score gap floor
+  abstain_message: >
+    Insufficient authoritative source found. Please consult a GST professional
+    or refine the question.
+
+debate:
+  enabled: true
+  trigger_on: [ambiguous, conflicting, high_value]
+  rounds: 2
+
+cache:
+  enabled: true
+  similarity_threshold: 0.95
+  ttl_seconds: 86400
+
+generation:
+  temperature: 0.1
+  max_tokens: 1200
+  structured_output: true   # rule → exception → condition → rate → citation
+
+verifier:
+  model: primary            # primary = higher precision (fewer false alarms) | small = cheaper
+  fuzzy_threshold: 0.6      # min word-overlap to tie a critic flag to a real answer sentence
