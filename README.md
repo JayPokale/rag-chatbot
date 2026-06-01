@@ -50,6 +50,53 @@ QUERY → UNDERSTANDING (normalize·classify·entities·decompose·HyDE)
       → FEEDBACK LOOP → hard-neg mining → embed fine-tune → RAGAS gate
 ```
 
+### Pipeline diagram
+
+```mermaid
+flowchart TD
+    Q[User query] --> U[Understanding<br/>normalize · classify · entities<br/>decompose · HyDE]
+    U --> R{Router}
+
+    R -->|provision / interpret| HR[Hybrid retrieve<br/>BM25 + dense bge-m3]
+    R -->|rate / HSN| SQL[Text-to-SQL<br/>bitemporal Postgres]
+    R -->|multi-hop / cross-ref| G[Graph traversal<br/>Neo4j + vector entry]
+    R -->|repeat query| C[Semantic cache<br/>Redis]
+
+    HR --> RR[Cross-encoder rerank<br/>bge-reranker-v2-m3]
+    RR --> S2B[Small-to-big<br/>expand to parent chunk]
+
+    S2B --> GATE
+    SQL --> GATE
+    G --> GATE
+    C --> ANS
+
+    GATE{Confidence gate} -->|weak| AB[Abstain → human handoff]
+    GATE -->|ok| GEN[Generate<br/>grounded Llama-3.3-70B<br/>structured + citations]
+
+    GEN --> VER{Verifier<br/>NLI entailment · temporal<br/>citation resolve}
+    VER -->|fail / ambiguous 5%| DEB[Multi-agent debate]
+    DEB --> VER
+    VER -->|pass| ANS[Answer + citations<br/>+ confidence + disclaimer<br/>+ audit log]
+
+    ANS --> FB[Feedback loop<br/>hard-neg mining → embed fine-tune → RAGAS gate]
+    FB -.improves.-> HR
+```
+
+## Research foundations
+
+Architecture is not ad-hoc — each stage maps to a peer-reviewed paper.
+
+| Pipeline stage | Paper | URL |
+| -------------- | ----- | --- |
+| **Core idea** — knowledge in stores not weights (no retrain on law change) | RAG for Knowledge-Intensive NLP Tasks — Lewis et al., NeurIPS 2020 | https://arxiv.org/abs/2005.11401 |
+| **Understand + retrieve** — HyDE query expansion, zero-shot dense | Precise Zero-Shot Dense Retrieval without Relevance Labels (HyDE) — Gao et al., ACL 2023 | https://arxiv.org/abs/2212.10496 |
+| **Multi-hop + graph traversal** — cross-reference reasoning | From Local to Global: A GraphRAG Approach — Edge et al., Microsoft 2024 | https://arxiv.org/abs/2404.16130 |
+| **Confidence gate + verifier + abstain** — self-critique | Self-RAG: Retrieve, Generate, Critique — Asai et al., ICLR 2024 | https://arxiv.org/abs/2310.11511 |
+| **Eval + feedback loop** — faithfulness scoring | RAGAS: Automated Evaluation of RAG — Es et al., EACL 2024 | https://arxiv.org/abs/2309.15217 |
+
+Path: idea [1] → retrieve/HyDE [2] → multi-hop graph [3] → trust/abstain [4] → eval loop [5].
+Router + text-to-SQL = engineering choices, deterministic, no paper needed.
+
 ## Quick start
 
 ```bash
