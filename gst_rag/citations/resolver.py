@@ -26,6 +26,9 @@ def resolve_citations(answer_text: str, hits: list[RetrievalHit]) -> list[Citati
                 notification_number=m.notification_number,
                 effective_date=str(m.effective_date) if m.effective_date else None,
                 source_url=m.source_url,
+                doc_id=ch.doc_id,
+                chunk_id=ch.chunk_id,
+                section_path=ch.parent_section_path,
             )
         )
     # If the model cited nothing, surface the top sources anyway (no silent gaps).
@@ -38,6 +41,8 @@ def resolve_citations(answer_text: str, hits: list[RetrievalHit]) -> list[Citati
                     section_number=m.section_number, notification_number=m.notification_number,
                     effective_date=str(m.effective_date) if m.effective_date else None,
                     source_url=m.source_url,
+                    doc_id=h.chunk.doc_id, chunk_id=h.chunk.chunk_id,
+                    section_path=h.chunk.parent_section_path,
                 )
             )
     return cites

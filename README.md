@@ -119,6 +119,29 @@ make serve            # http://localhost:8000/docs
 python scripts/demo_query.py "What is the GST treatment of ITC for motor vehicles?"
 ```
 
+## Web UI
+
+A modern chat frontend (React + Vite + Tailwind v4 + **shadcn/ui** + **magicui**) lives in
+`frontend/`. It talks to the same FastAPI backend — no extra service.
+
+```bash
+# one-time
+make web-install            # cd frontend && npm install
+
+# dev (hot reload, Vite on :5173, proxies /query·/health·/feedback to :8000)
+make serve                  # terminal 1 — backend
+make web-dev                # terminal 2 — http://localhost:5173
+
+# production (build static, served by FastAPI from one process)
+make app                    # web-build + serve -> http://localhost:8000
+```
+
+Features: auto-routes each question (provision / rate / multi-hop), shows the route badge,
+a confidence ring, resolved citations with source links, abstention/debate flags, the
+grounding-verifier warning when the answer can't be fully grounded, and 👍/👎 feedback
+(posts to `/feedback`). Animated UI via magicui (`BorderBeam`, `ShimmerButton`, `Particles`,
+`AnimatedShinyText`).
+
 LLM/embeddings reach a local OpenAI-compatible endpoint (vLLM). Without it the
 pipeline degrades gracefully (deterministic stubs) so structure + tests run anywhere.
 Set endpoints in `.env` (see `.env.example`).
@@ -140,7 +163,12 @@ gst_rag/
   citations/   marker → metadata resolver
   cache/       semantic cache (redis)
   pipeline.py  wires the whole query path
-  api/         FastAPI service
+  api/         FastAPI service (also serves frontend/dist)
+frontend/  React + Vite + Tailwind + shadcn/ui + magicui chat UI
+  src/components/ui        shadcn primitives (button · input · badge)
+  src/components/magicui    animated bits (border-beam · shimmer-button · particles)
+  src/components/chat       AnswerCard · TypingDots
+  src/lib/api.ts            typed client mirroring schema.py
 eval/  golden set + RAGAS
 scripts/  ingest · init · demo
 tests/

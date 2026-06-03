@@ -5,6 +5,7 @@ ingestion + retrieval + tests run without infra.
 """
 from __future__ import annotations
 
+import re
 from datetime import date
 from functools import lru_cache
 from typing import Any, Optional
@@ -21,6 +22,61 @@ def _cosine(a: list[float], b: list[float]) -> float:
     na = sum(x * x for x in a) ** 0.5 or 1.0
     nb = sum(y * y for y in b) ** 0.5 or 1.0
     return s / (na * nb)
+
+
+_HEADING = re.compile(r"^\s*(?:Section|Sec\.?|S\.|Rule)\s*(\d+[A-Z]?(?:\([0-9a-z]+\))*)", re.I)
+
+
+def _passage_heading(ch: Chunk) -> str:
+    """Best label for one provision: the leading 'Section 16(2)' / 'Rule 42' if present,
+    else the parent section path tail, else the section/rule number."""
+    body = (ch.parent_text or ch.text).lstrip("[ ")
+    m = _HEADING.match(body)
+    if m:
+        kind = "Rule" if re.match(r"\s*Rule", body, re.I) else "Section"
+        return f"{kind} {m.group(1)}"
+    tail = (ch.parent_section_path or "").split(" > ")[-1]
+    return tail or ch.meta.section_number or ch.meta.rule_number or ""
+
+
+def build_document(chunks: list[Chunk]) -> dict:
+    """Reassemble retrieved chunks into a readable document.
+
+    One passage per chunk (each a distinct provision), ordered by position and
+    anchored by chunk_id. 'Open document' renders every passage; 'open section'
+    renders only the passage whose chunk was cited — so the two views differ.
+    Consecutive chunks that carry the *same* parent_text (small-to-big duplicates)
+    are merged so the section is not shown twice.
+    """
+    ordered = sorted(chunks, key=lambda c: c.chunk_index)
+    sections: list[dict] = []
+    seen_parent: dict[str, dict] = {}
+    for ch in ordered:
+        body = ch.parent_text or ch.text
+        # merge exact small-to-big duplicates (same full-section parent text)
+        if ch.parent_text and ch.parent_text in seen_parent:
+            seen_parent[ch.parent_text]["chunk_ids"].append(ch.chunk_id)
+            continue
+        sec = {
+            "section_id": ch.chunk_id,
+            "section_number": ch.meta.section_number or ch.meta.rule_number,
+            "section_path": ch.parent_section_path,
+            "heading": _passage_heading(ch),
+            "text": body.strip(),
+            "chunk_ids": [ch.chunk_id],
+        }
+        sections.append(sec)
+        if ch.parent_text:
+            seen_parent[ch.parent_text] = sec
+    meta = ordered[0].meta if ordered else None
+    return {
+        "doc_id": ordered[0].doc_id if ordered else None,
+        "title": meta.title if meta else "",
+        "doc_type": meta.document_type.value if meta else None,
+        "source_url": meta.source_url if meta else None,
+        "effective_date": str(meta.effective_date) if meta and meta.effective_date else None,
+        "sections": sections,
+    }
 
 
 class _MemoryStore:
@@ -73,6 +129,10 @@ class _MemoryStore:
             for r in self._rows
             if r["chunk"].chunk_id in want
         ]
+
+    def get_document(self, doc_id) -> dict:
+        chunks = [r["chunk"] for r in self._rows if r["chunk"].doc_id == doc_id]
+        return build_document(chunks)
 
     def count(self) -> int:
         return len(self._rows)
@@ -182,6 +242,22 @@ class VectorStore:
             with_vectors=False,
         )
         return self._hits_from_qdrant(res, "graph")
+
+    def get_document(self, doc_id) -> dict:
+        """All chunks of a document, reassembled into ordered sections."""
+        if self._client is None:
+            return self._mem.get_document(doc_id)
+        from qdrant_client import models as qm
+
+        res, _ = self._client.scroll(
+            self.collection,
+            scroll_filter=qm.Filter(must=[qm.FieldCondition(key="doc_id", match=qm.MatchValue(value=doc_id))]),
+            limit=1000,
+            with_payload=True,
+            with_vectors=False,
+        )
+        chunks = [h.chunk for h in self._hits_from_qdrant(res, "doc")]
+        return build_document(chunks)
 
     def search_dense(self, qvec, top_k, flt=None) -> list[RetrievalHit]:
         if self._client is None:

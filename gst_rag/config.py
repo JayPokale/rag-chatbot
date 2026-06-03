@@ -8,14 +8,16 @@ from typing import Any
 
 import yaml
 
+ROOT = Path(__file__).resolve().parent.parent
+
 try:
     from dotenv import load_dotenv
 
-    load_dotenv()
+    # Load the project-root .env explicitly so the key is found no matter the
+    # process cwd (uvicorn workers, background launches, tests run from elsewhere).
+    load_dotenv(ROOT / ".env")
 except Exception:  # dotenv optional
     pass
-
-ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = ROOT / "configs"
 DATA_DIR = ROOT / "data"
 

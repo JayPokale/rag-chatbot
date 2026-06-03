@@ -6,3 +6,9 @@ data/audit/
 data/raw/*.pdf
 *.egg-info/
 .pytest_cache/
+
+# frontend (node)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*

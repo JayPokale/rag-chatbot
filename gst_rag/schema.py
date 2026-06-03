@@ -103,6 +103,9 @@ class Citation(BaseModel):
     notification_number: Optional[str] = None
     effective_date: Optional[str] = None
     source_url: Optional[str] = None
+    doc_id: Optional[str] = None                 # for in-app "open document"
+    chunk_id: Optional[str] = None               # for in-app "open section" (anchor)
+    section_path: Optional[str] = None           # "Title > Section 17"
 
 
 class RetrievalHit(BaseModel):
