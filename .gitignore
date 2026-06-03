@@ -12,3 +12,6 @@ frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 npm-debug.log*
+
+# graphify outputs (local knowledge graph, not for repo)
+graphify-out/
