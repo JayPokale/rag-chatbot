@@ -11,6 +11,7 @@ and tests run offline. Stub answers are clearly marked.
 from __future__ import annotations
 
 import os
+import time
 from functools import lru_cache
 from typing import Optional
 
@@ -21,6 +22,15 @@ from ..logging_utils import get_logger
 
 log = get_logger("llm")
 
+
+def _retry_after(resp: "httpx.Response") -> float:
+    """Seconds to wait from a 429's Retry-After header (0 if absent/unparseable)."""
+    val = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
+    try:
+        return min(float(val), 30.0) if val else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
 # Groq free endpoint + open-weight model ids.
 GROQ_BASE = "https://api.groq.com/openai/v1"
 GROQ_MODELS = {
@@ -30,18 +40,43 @@ GROQ_MODELS = {
     "qwen": "qwen-2.5-32b",
 }
 
+# OpenRouter (OpenAI-compatible) — higher rate limits than Groq free tier.
+OPENROUTER_BASE = "https://openrouter.ai/api/v1"
+OPENROUTER_MODELS = {
+    "primary": "meta-llama/llama-3.3-70b-instruct:free",
+    "small": "meta-llama/llama-3.1-8b-instruct:free",
+}
+
 
 class LLMClient:
     def __init__(self) -> None:
         s = get_settings()
-        # prefer explicit GROQ_API_KEY; else generic LLM creds
+        # Both providers are FREE. Precedence: Groq free tier -> OpenRouter :free
+        # -> generic self-host. Groq wins because OpenRouter's :free models are
+        # heavily upstream-rate-limited (429) and silently degrade to the stub.
+        # Groq's free tier serves the same open-weight Llama-3.3-70B reliably.
+        # On a Groq 429/error, complete() auto-falls to the OpenRouter :free
+        # fallback (see _fallback) before giving up to the stub.
         groq_key = os.getenv("GROQ_API_KEY")
+        openrouter_key = os.getenv("OPENROUTER_API_KEY")
+        self._fallback: Optional[dict] = None
         if groq_key:
-            # Groq wins when its key is set. Self-host vars apply only if key empty.
             self.base_url = GROQ_BASE
             self.api_key = groq_key
             self.model_primary = os.getenv("GROQ_MODEL", GROQ_MODELS["primary"])
             self.model_small = os.getenv("GROQ_MODEL_SMALL", GROQ_MODELS["small"])
+            if openrouter_key:
+                self._fallback = {
+                    "base_url": OPENROUTER_BASE,
+                    "api_key": openrouter_key,
+                    "primary": os.getenv("OPENROUTER_MODEL", OPENROUTER_MODELS["primary"]),
+                    "small": os.getenv("OPENROUTER_MODEL_SMALL", OPENROUTER_MODELS["small"]),
+                }
+        elif openrouter_key:
+            self.base_url = OPENROUTER_BASE
+            self.api_key = openrouter_key
+            self.model_primary = os.getenv("OPENROUTER_MODEL", OPENROUTER_MODELS["primary"])
+            self.model_small = os.getenv("OPENROUTER_MODEL_SMALL", OPENROUTER_MODELS["small"])
         else:
             self.base_url = s.llm_base_url
             self.api_key = s.llm_api_key
@@ -49,9 +84,11 @@ class LLMClient:
             self.model_small = s.llm_model_small
         self._real = bool(self.api_key) and self.api_key not in ("", "EMPTY")
         if self._real:
-            log.info("LLM endpoint %s model=%s", self.base_url, self.model_primary)
+            log.info("LLM endpoint %s model=%s (fallback=%s)",
+                     self.base_url, self.model_primary,
+                     self._fallback["base_url"] if self._fallback else "none")
         else:
-            log.warning("LLM stub mode (no GROQ_API_KEY / LLM_API_KEY). Answers are placeholders.")
+            log.warning("LLM stub mode (no GROQ_API_KEY / OPENROUTER_API_KEY). Answers are placeholders.")
 
     @property
     def is_real(self) -> bool:
@@ -75,22 +112,50 @@ class LLMClient:
             msgs.append({"role": "system", "content": system})
         msgs.append({"role": "user", "content": prompt})
         try:
+            return self._post(self.base_url, self.api_key, self._model_id(model),
+                              msgs, temperature, max_tokens)
+        except Exception as e:  # pragma: no cover
+            log.error("LLM primary call failed: %s", e)
+            # Both free, so fall to the OpenRouter :free endpoint on a Groq error.
+            if self._fallback:
+                fb = self._fallback
+                fb_model = fb["small"] if model == "small" else fb["primary"]
+                try:
+                    log.warning("falling back to %s model=%s", fb["base_url"], fb_model)
+                    return self._post(fb["base_url"], fb["api_key"], fb_model,
+                                      msgs, temperature, max_tokens)
+                except Exception as e2:  # pragma: no cover
+                    log.error("LLM fallback call failed: %s", e2)
+            return self._stub(prompt)
+
+    @staticmethod
+    def _post(base_url: str, api_key: str, model: str, msgs: list,
+              temperature: float, max_tokens: int) -> str:
+        # Free tiers (Groq / OpenRouter :free) throttle hard; a burst of verifier +
+        # debate calls trips 429. Retry on 429 honouring Retry-After before giving up,
+        # so transient rate-limits don't collapse the answer to a stub.
+        retries = int(os.getenv("LLM_MAX_RETRIES", "3"))
+        for attempt in range(retries + 1):
             r = httpx.post(
-                f"{self.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}"},
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
                 json={
-                    "model": self._model_id(model),
+                    "model": model,
                     "messages": msgs,
                     "temperature": temperature,
                     "max_tokens": max_tokens,
                 },
                 timeout=60,
             )
+            if r.status_code == 429 and attempt < retries:
+                wait = _retry_after(r) or min(2 ** attempt, 8)
+                log.warning("429 from %s, retry %d/%d in %.1fs", base_url, attempt + 1, retries, wait)
+                time.sleep(wait)
+                continue
             r.raise_for_status()
             return r.json()["choices"][0]["message"]["content"]
-        except Exception as e:  # pragma: no cover
-            log.error("LLM call failed: %s", e)
-            return self._stub(prompt)
+        r.raise_for_status()  # exhausted retries -> raise last 429
+        return r.json()["choices"][0]["message"]["content"]
 
     def _stub(self, prompt: str) -> str:
         return (

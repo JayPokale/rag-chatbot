@@ -36,12 +36,15 @@ class Settings:
         # endpoints
         self.llm_base_url = os.getenv("LLM_BASE_URL", "http://localhost:8001/v1")
         self.llm_api_key = os.getenv("LLM_API_KEY", "EMPTY")
-        self.llm_model = os.getenv("LLM_MODEL", "meta-llama/Llama-3.3-70B-Instruct")
-        self.llm_model_small = os.getenv("LLM_MODEL_SMALL", "meta-llama/Llama-3.1-8B-Instruct")
+        self.llm_model = os.getenv("LLM_MODEL", "meta-llama/Llama-3.3-70B-Instruct:free")
+        self.llm_model_small = os.getenv("LLM_MODEL_SMALL", "meta-llama/Llama-3.1-8B-Instruct:free")
         self.embed_model = os.getenv("EMBED_MODEL", "BAAI/bge-m3")
         self.rerank_model = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
 
         self.qdrant_url = os.getenv("QDRANT_URL", "http://localhost:6333")
+        # In-project persistent store: when set, Qdrant runs in embedded file mode
+        # (no Docker) and vectors persist on disk across restarts until next ingest.
+        self.qdrant_path = os.getenv("QDRANT_PATH", "")
         self.qdrant_collection = os.getenv("QDRANT_COLLECTION", "gst_chunks")
         self.pg_dsn = os.getenv("PG_DSN", "postgresql://gst:gst@localhost:5432/gst")
         self.neo4j_uri = os.getenv("NEO4J_URI", "bolt://localhost:7687")

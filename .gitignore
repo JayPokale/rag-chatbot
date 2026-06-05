@@ -4,6 +4,7 @@ __pycache__/
 .env
 data/audit/
 data/raw/*.pdf
+data/raw/**/*.pdf
 *.egg-info/
 .pytest_cache/
 
@@ -15,3 +16,16 @@ npm-debug.log*
 
 # graphify outputs (local knowledge graph, not for repo)
 graphify-out/
+
+# in-project Qdrant persistent vectors
+qdrant_data/
+.pip-tmp/
+
+# ingestion/runtime caches (regenerated locally, not for repo)
+data/.ocr_cache.json
+data/.context_cache.json
+
+# local tooling / editor / OS
+.claude/
+*.log
+.DS_Store

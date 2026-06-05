@@ -17,14 +17,25 @@ QUESTION: {question}
 Write a precise, grounded answer following the system rules. Use [n] citation markers."""
 
 
-def build_context(hits) -> str:
+def build_context(hits, max_block_chars: int = 3000, total_char_budget: int = 24000) -> str:
+    """Assemble cited context blocks under a size budget.
+
+    Real statute sections (parent_text) can be large; without a cap the prompt
+    overflows the LLM request limit (Groq returns 413). Truncate each block and
+    stop once the total budget is hit, preserving [n] markers for citations.
+    """
     blocks = []
+    used = 0
     for i, h in enumerate(hits, 1):
         ch = h.chunk
-        body = ch.parent_text or ch.text
+        body = (ch.parent_text or ch.text)[:max_block_chars]
         ref = ch.meta.cite_label()
         eff = ch.meta.effective_date or "n/a"
-        blocks.append(f"[{i}] ({ref} | effective {eff})\n{body}")
+        block = f"[{i}] ({ref} | effective {eff})\n{body}"
+        if used + len(block) > total_char_budget and blocks:
+            break
+        blocks.append(block)
+        used += len(block)
     return "\n\n".join(blocks)
 
 

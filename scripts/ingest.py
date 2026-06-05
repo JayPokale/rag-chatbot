@@ -32,6 +32,10 @@ def main() -> None:
         for p in walk_local(target):
             total += ingest_path(p)
     load_rates()
+    # Flush embedded (file-mode) Qdrant to disk before exit, else the data is lost.
+    from gst_rag.vectorstore import get_store
+
+    get_store().close()
     log.info("DONE: %d chunks ingested", total)
 
 

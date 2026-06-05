@@ -1,9 +1,9 @@
 # Model registry. All open-source / open-weight. Swap here, no code change.
 
 llm:
-  primary:  meta-llama/Llama-3.3-70B-Instruct   # grounded generation, debate judge
-  small:    meta-llama/Llama-3.1-8B-Instruct    # cheap tier, verifier, router
-  alt:      Qwen/Qwen2.5-72B-Instruct
+  primary:  meta-llama/Llama-3.3-70B-Instruct:free   # grounded generation, debate judge
+  small:    meta-llama/Llama-3.1-8B-Instruct:free    # cheap tier, verifier, router
+  alt:      Qwen/Qwen2.5-72B-Instruct:free
 
 embedding:
   model:    BAAI/bge-m3        # dense + sparse + multilingual (Hindi/regional)

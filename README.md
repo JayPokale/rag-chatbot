@@ -24,7 +24,7 @@ debate escalation for ambiguous/high-value queries, and a feedback→fine-tune l
 
 | Component | Choice                                           |
 | --------- | ------------------------------------------------ |
-| LLM       | Llama-3.3-70B-Instruct (vLLM, OpenAI-compatible) |
+| LLM       | Llama-3.3-70B-Instruct:free (vLLM, OpenAI-compatible) |
 | Embedding | BAAI/bge-m3 (dense + sparse, multilingual)       |
 | Reranker  | BAAI/bge-reranker-v2-m3 (cross-encoder)          |
 | Vector DB | Qdrant (hybrid)                                  |

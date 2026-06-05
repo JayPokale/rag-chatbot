@@ -12,17 +12,28 @@ from ..graph import get_graph
 from ..logging_utils import get_logger
 from ..schema import DocMeta
 from ..vectorstore import get_store
+from .layout import parse_layout
 from .metadata_extractor import extract_meta
 from .parser import parse
 
 log = get_logger("ingest")
 
 
-def ingest_document(text: str, meta: DocMeta) -> int:
-    """Chunk + embed + upsert one already-parsed doc. Returns chunk count."""
+def ingest_document(text: str, meta: DocMeta, doc_head: str | None = None) -> int:
+    """Chunk + embed + upsert one already-parsed doc. Returns chunk count.
+
+    `text` may carry layout heading sentinels (from ingestion.layout); the splitter
+    strips them. `doc_head` is a clean, marker-free stand-in for the whole document
+    used by contextual retrieval; defaults to `text`.
+    """
     chunks = split_document(text, meta)
     if not chunks:
         return 0
+    # contextual retrieval (flag-gated): prepend a 1-line LLM context to each chunk
+    # *before* embedding so the situating sentence is part of the indexed vector.
+    from ..chunking.contextual import contextualize
+
+    contextualize(chunks, doc_head or text)
     emb = get_embedder()
     dense, sparse = emb.encode([c.text for c in chunks])
     store = get_store()
@@ -43,9 +54,12 @@ def ingest_document(text: str, meta: DocMeta) -> int:
 
 
 def ingest_path(path: Path, source_url: str | None = None) -> int:
-    text = parse(path)
+    text = parse(path)                      # clean text: drives metadata + doc_id hash
     if not text.strip():
         log.warning("empty parse: %s", path)
         return 0
     meta = extract_meta(text, path.name, source_url)
-    return ingest_document(text, meta)
+    # Layout-aware text (font/bold headings marked) drives chunking only; metadata
+    # and the content hash stay on clean text so doc_id is stable across the change.
+    chunk_text = parse_layout(path) or text
+    return ingest_document(chunk_text, meta, doc_head=text)

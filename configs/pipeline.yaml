@@ -9,10 +9,15 @@ retrieval:
   graph_hops: 2             # cross-ref expansion depth
 
 chunking:
-  max_tokens: 700           # atomic legal unit ceiling
+  max_tokens: 480           # atomic legal unit ceiling; capped to embed window (512) at runtime
   overlap_tokens: 80
+  overlap_sentences: 1      # sentence overlap in the prose-window fallback
   inject_parent_header: true
   keep_tables_whole: true
+  semantic_fallback: true   # unstructured (no-anchor) bodies split on meaning shifts
+  # layout-aware parsing is automatic for PDFs (ingestion.layout): statutes still use
+  # the legal regex path, circulars/instructions use detected font/bold headings.
+  # contextual_retrieval is env-gated (CONTEXTUAL_RETRIEVAL=true) — LLM cost at ingest.
 
 confidence:
   threshold: 0.45           # below → abstain

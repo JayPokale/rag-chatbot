@@ -27,7 +27,7 @@ services:
   # Optional: self-hosted open LLM (GPU). For dev, use Groq via GROQ_API_KEY instead.
   # vllm:
   #   image: vllm/vllm-openai:latest
-  #   command: --model meta-llama/Llama-3.1-8B-Instruct --port 8001
+  #   command: --model meta-llama/Llama-3.1-8B-Instruct:free --port 8001
   #   ports: ["8001:8001"]
   #   deploy: { resources: { reservations: { devices: [{ capabilities: [gpu] }] } } }
 

@@ -6,6 +6,7 @@ ingestion + retrieval + tests run without infra.
 from __future__ import annotations
 
 import re
+import uuid
 from datetime import date
 from functools import lru_cache
 from typing import Any, Optional
@@ -43,31 +44,32 @@ def build_document(chunks: list[Chunk]) -> dict:
     """Reassemble retrieved chunks into a readable document.
 
     One passage per chunk (each a distinct provision), ordered by position and
-    anchored by chunk_id. 'Open document' renders every passage; 'open section'
-    renders only the passage whose chunk was cited — so the two views differ.
-    Consecutive chunks that carry the *same* parent_text (small-to-big duplicates)
-    are merged so the section is not shown twice.
+    anchored by chunk_id. 'View section' renders only the passage whose chunk was
+    cited, so it must show that specific provision (ch.text) — NOT the whole parent
+    section, which would flood the panel with unrelated subsections.
+    Identical passages (small-to-big duplicates) are merged so nothing repeats.
     """
     ordered = sorted(chunks, key=lambda c: c.chunk_index)
     sections: list[dict] = []
-    seen_parent: dict[str, dict] = {}
+    seen_text: dict[str, dict] = {}
     for ch in ordered:
-        body = ch.parent_text or ch.text
-        # merge exact small-to-big duplicates (same full-section parent text)
-        if ch.parent_text and ch.parent_text in seen_parent:
-            seen_parent[ch.parent_text]["chunk_ids"].append(ch.chunk_id)
+        # Show the specific cited provision, not the full section parent_text.
+        body = (ch.text or ch.parent_text or "").strip()
+        if not body:
+            continue
+        if body in seen_text:
+            seen_text[body]["chunk_ids"].append(ch.chunk_id)
             continue
         sec = {
             "section_id": ch.chunk_id,
             "section_number": ch.meta.section_number or ch.meta.rule_number,
             "section_path": ch.parent_section_path,
             "heading": _passage_heading(ch),
-            "text": body.strip(),
+            "text": body,
             "chunk_ids": [ch.chunk_id],
         }
         sections.append(sec)
-        if ch.parent_text:
-            seen_parent[ch.parent_text] = sec
+        seen_text[body] = sec
     meta = ordered[0].meta if ordered else None
     return {
         "doc_id": ordered[0].doc_id if ordered else None,
@@ -147,15 +149,42 @@ class VectorStore:
         try:
             from qdrant_client import QdrantClient
 
-            self._client = QdrantClient(url=s.qdrant_url, timeout=5)
-            self._client.get_collections()  # ping
-            log.info("connected qdrant @ %s", s.qdrant_url)
+            if s.qdrant_path:
+                # Embedded file mode: persists on disk, no Docker. One process at a
+                # time holds the lock, so ingest with the server stopped.
+                self._client = QdrantClient(path=s.qdrant_path)
+                log.info("qdrant embedded @ %s", s.qdrant_path)
+            else:
+                self._client = QdrantClient(url=s.qdrant_url, timeout=5)
+                self._client.get_collections()  # ping
+                log.info("connected qdrant @ %s", s.qdrant_url)
+            self._ensure_collection()
         except Exception as e:
             self._client = None
             log.warning("qdrant unavailable, using in-memory store: %s", e)
 
-    # NOTE: real qdrant collection setup (named vectors dense+sparse) lives in
-    # scripts/init_db.py. Here we keep a uniform interface over both backends.
+    # Server URL mode: collection is set up by scripts/init_db.py. Embedded file
+    # mode self-initializes here (create-if-missing, never wipes existing data).
+    def _ensure_collection(self) -> None:
+        from qdrant_client import models as qm
+
+        if self._client.collection_exists(self.collection):
+            return
+        dim = get_settings().models.get("embedding", {}).get("dim", 1024)
+        self._client.create_collection(
+            collection_name=self.collection,
+            vectors_config={"dense": qm.VectorParams(size=dim, distance=qm.Distance.COSINE)},
+            sparse_vectors_config={"sparse": qm.SparseVectorParams()},
+        )
+        for field in ("meta.is_active", "meta.document_type", "meta.effective_date"):
+            try:
+                self._client.create_payload_index(
+                    self.collection, field_name=field,
+                    field_schema=qm.PayloadSchemaType.KEYWORD,
+                )
+            except Exception:
+                pass
+        log.info("qdrant collection '%s' created (dim=%d)", self.collection, dim)
 
     def upsert(self, chunks: list[Chunk], dense, sparse) -> None:
         if self._client is None:
@@ -167,7 +196,10 @@ class VectorStore:
         for ch, dv, sv in zip(chunks, dense, sparse):
             points.append(
                 qm.PointStruct(
-                    id=abs(hash(ch.chunk_id)) % (10**18),
+                    # Deterministic point id from chunk_id (uuid5, not Python's
+                    # per-process salted hash) -> re-ingesting a chunk overwrites
+                    # the same point instead of creating a duplicate.
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, ch.chunk_id)),
                     vector={
                         "dense": dv,
                         "sparse": qm.SparseVector(
@@ -262,10 +294,11 @@ class VectorStore:
     def search_dense(self, qvec, top_k, flt=None) -> list[RetrievalHit]:
         if self._client is None:
             return self._mem.search_dense(qvec, top_k, flt)
-        res = self._client.search(
-            self.collection, query_vector=("dense", qvec),
+        # qdrant-client >=1.12 removed .search(); use query_points (named vector "dense")
+        res = self._client.query_points(
+            self.collection, query=qvec, using="dense",
             limit=top_k, query_filter=self._qfilter(flt),
-        )
+        ).points
         return self._hits_from_qdrant(res, "dense")
 
     def search_sparse(self, qsparse, top_k, flt=None) -> list[RetrievalHit]:
@@ -273,20 +306,69 @@ class VectorStore:
             return self._mem.search_sparse(qsparse, top_k, flt)
         from qdrant_client import models as qm
 
-        res = self._client.search(
+        res = self._client.query_points(
             self.collection,
-            query_vector=qm.NamedSparseVector(
-                name="sparse",
-                vector=qm.SparseVector(indices=list(qsparse.keys()), values=list(qsparse.values())),
-            ),
+            query=qm.SparseVector(indices=list(qsparse.keys()), values=list(qsparse.values())),
+            using="sparse",
             limit=top_k, query_filter=self._qfilter(flt),
-        )
+        ).points
         return self._hits_from_qdrant(res, "sparse")
 
     def count(self) -> int:
         if self._client is None:
             return self._mem.count()
         return self._client.count(self.collection).count
+
+    def list_documents(self) -> list[dict]:
+        """All documents in the store: [{doc_id, title, chunks}], for management."""
+        agg: dict[str, dict] = {}
+        if self._client is None:
+            for r in self._mem._rows:
+                ch = r["chunk"]
+                d = agg.setdefault(ch.doc_id, {"doc_id": ch.doc_id, "title": ch.meta.title, "chunks": 0})
+                d["chunks"] += 1
+            return list(agg.values())
+        offset = None
+        while True:
+            pts, offset = self._client.scroll(
+                self.collection, limit=1000, offset=offset,
+                with_payload=True, with_vectors=False,
+            )
+            for p in pts:
+                pl = p.payload or {}
+                did = pl.get("doc_id")
+                meta = pl.get("meta") or {}
+                d = agg.setdefault(did, {"doc_id": did, "title": meta.get("title"), "chunks": 0})
+                d["chunks"] += 1
+            if offset is None:
+                break
+        return list(agg.values())
+
+    def delete_document(self, doc_id: str) -> int:
+        """Permanently delete every chunk of a document. Returns chunks removed.
+        Call close() afterwards to flush the deletion to disk (file mode)."""
+        if self._client is None:
+            n0 = len(self._mem._rows)
+            self._mem._rows = [r for r in self._mem._rows if r["chunk"].doc_id != doc_id]
+            return n0 - len(self._mem._rows)
+        from qdrant_client import models as qm
+
+        flt = qm.Filter(must=[qm.FieldCondition(key="doc_id", match=qm.MatchValue(value=doc_id))])
+        removed = self._client.count(self.collection, count_filter=flt).count
+        self._client.delete(self.collection, points_selector=qm.FilterSelector(filter=flt))
+        return removed
+
+    def close(self) -> None:
+        """Flush + release the store. REQUIRED for embedded (file-mode) Qdrant in
+        short-lived processes: persistence is finalised on close(), and relying on
+        __del__ fails (it runs during interpreter shutdown when imports are gone),
+        silently losing the just-ingested data. Long-running servers persist anyway.
+        """
+        if self._client is not None:
+            try:
+                self._client.close()
+            except Exception as e:
+                log.warning("store close failed: %s", e)
 
 
 @lru_cache

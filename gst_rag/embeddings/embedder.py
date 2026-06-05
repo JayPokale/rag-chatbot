@@ -21,26 +21,44 @@ class Embedder:
         self.model_name = model or get_settings().embed_model
         self._model = None
         self._real = False
+        # Throughput/VRAM controls. Defaults tuned for a 6 GB GPU (1660 Ti) with no
+        # tensor cores: small batch + short max_length avoids OOM/thrash from the
+        # 8192-token default padding. Legal chunks are short, so 512 loses nothing.
+        import os
+
+        self._batch = int(os.getenv("EMBED_BATCH_SIZE", "8"))
+        self._maxlen = int(os.getenv("EMBED_MAX_LENGTH", "512"))
+        # Reduce CUDA fragmentation OOM on small GPUs during long ingests.
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         try:
             from FlagEmbedding import BGEM3FlagModel  # type: ignore
 
             self._model = BGEM3FlagModel(self.model_name, use_fp16=True)
             self._real = True
-            log.info("loaded real embedder %s", self.model_name)
+            log.info(
+                "loaded real embedder %s (batch=%d, max_length=%d)",
+                self.model_name, self._batch, self._maxlen,
+            )
         except Exception as e:  # pragma: no cover - depends on env
             log.warning("embedder fallback (hash) — %s not available: %s", self.model_name, e)
 
     # --- public ---
     def encode_dense(self, texts: list[str]) -> list[list[float]]:
         if self._real:
-            out = self._model.encode(texts, return_dense=True, return_sparse=False)
+            out = self._model.encode(
+                texts, return_dense=True, return_sparse=False,
+                batch_size=self._batch, max_length=self._maxlen,
+            )
             return [v.tolist() for v in out["dense_vecs"]]
         return [self._hash_vec(t) for t in texts]
 
     def encode_sparse(self, texts: list[str]) -> list[dict[int, float]]:
         """Lexical sparse weights (term-id -> weight) for hybrid search."""
         if self._real:
-            out = self._model.encode(texts, return_dense=False, return_sparse=True)
+            out = self._model.encode(
+                texts, return_dense=False, return_sparse=True,
+                batch_size=self._batch, max_length=self._maxlen,
+            )
             return [
                 {int(k): float(v) for k, v in d.items()} for d in out["lexical_weights"]
             ]
@@ -48,7 +66,10 @@ class Embedder:
 
     def encode(self, texts: list[str]) -> tuple[list[list[float]], list[dict[int, float]]]:
         if self._real:
-            out = self._model.encode(texts, return_dense=True, return_sparse=True)
+            out = self._model.encode(
+                texts, return_dense=True, return_sparse=True,
+                batch_size=self._batch, max_length=self._maxlen,
+            )
             dense = [v.tolist() for v in out["dense_vecs"]]
             sparse = [{int(k): float(v) for k, v in d.items()} for d in out["lexical_weights"]]
             return dense, sparse

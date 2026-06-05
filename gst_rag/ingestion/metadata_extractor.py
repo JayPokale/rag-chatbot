@@ -62,8 +62,16 @@ def extract_meta(text: str, filename: str, source_url: Optional[str] = None) -> 
     if first_line:
         title = first_line[:120]
 
+    # Deterministic doc_id = filename slug + content hash. Re-ingesting the same
+    # file produces the same doc_id (hence the same chunk_ids and point ids), so
+    # upserts overwrite instead of piling up duplicates. Editing a file changes
+    # the hash -> new doc_id (supersession is handled separately).
+    chash = content_hash(text)
+    stem = re.sub(r"[^a-z0-9]+", "-", filename.rsplit(".", 1)[0].lower()).strip("-")[:40]
+    doc_id = f"{stem or 'doc'}-{chash[:12]}"
+
     return DocMeta(
-        doc_id=str(uuid.uuid4()),
+        doc_id=doc_id,
         document_type=dtype,
         title=title,
         section_number=sec.group(1) if sec else None,
@@ -76,5 +84,5 @@ def extract_meta(text: str, filename: str, source_url: Optional[str] = None) -> 
         valid_to=None,
         is_active=True,
         source_url=source_url,
-        content_hash=content_hash(text),
+        content_hash=chash,
     )

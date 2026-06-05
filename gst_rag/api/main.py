@@ -47,16 +47,42 @@ def _bootstrap_corpus() -> None:
     from ..rates.db import get_rates_db
     from ..schema import RateRow
 
+    import threading
+
     log = get_logger("api")
+
+    # Rate seed is cheap + structured -> load synchronously so the SQL route is
+    # ready immediately.
     try:
-        if get_store().count() == 0:
-            total = sum(ingest_path(p) for p in walk_local(None))
-            log.info("bootstrap ingest: %d chunks", total)
         seed = DATA_DIR / "rates_seed.json"
         if seed.exists():
             get_rates_db().upsert([RateRow(**r) for r in json.loads(seed.read_text())])
-    except Exception as e:  # never block startup on ingest
-        log.warning("bootstrap ingest skipped: %s", e)
+    except Exception as e:
+        log.warning("rate seed skipped: %s", e)
+
+    # Instantiate the vector store ONCE here, in the main thread, before any
+    # request or background thread touches it. Embedded (file-mode) Qdrant allows
+    # only one client per process; letting two threads race get_store() makes the
+    # loser fall back to in-memory. Populating the lru_cache first avoids that.
+    store = get_store()
+    count = store.count()
+    log.info("vector store ready: %d chunks", count)
+
+    # Persistent store already has data -> nothing to embed, skip entirely.
+    if count > 0:
+        return
+
+    # Empty store (in-memory mode): embed data/raw in a background daemon thread so
+    # the API is live immediately and the corpus fills progressively.
+    def _ingest_corpus() -> None:
+        try:
+            total = sum(ingest_path(p) for p in walk_local(None))
+            log.info("bootstrap ingest complete: %d chunks", total)
+        except Exception as e:  # never crash on ingest
+            log.warning("bootstrap ingest failed: %s", e)
+
+    threading.Thread(target=_ingest_corpus, name="bootstrap-ingest", daemon=True).start()
+    log.info("bootstrap ingest started in background")
 
 
 class QueryIn(BaseModel):
