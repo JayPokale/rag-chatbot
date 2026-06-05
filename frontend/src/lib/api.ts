@@ -31,6 +31,19 @@ export interface GstDocument {
   sections: DocSection[];
 }
 
+export interface RenderedSection {
+  doc_id: string;
+  title: string;
+  doc_type?: string | null;
+  source_url?: string | null;
+  effective_date?: string | null;
+  section_number?: string | null;
+  section_path?: string | null;
+  heading?: string | null;
+  text: string;
+  generated: boolean;
+}
+
 export interface Answer {
   query: string;
   route: string;
@@ -60,6 +73,12 @@ export async function queryApi(query: string): Promise<Answer> {
 
 export async function getDocument(docId: string): Promise<GstDocument> {
   const r = await fetch(`/document/${encodeURIComponent(docId)}`);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+export async function getSection(docId: string, chunkId: string): Promise<RenderedSection> {
+  const r = await fetch(`/section/${encodeURIComponent(docId)}/${encodeURIComponent(chunkId)}`);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }

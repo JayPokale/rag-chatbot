@@ -23,6 +23,24 @@ _MONTHS = {m.lower(): i for i, m in enumerate(
      "September", "October", "November", "December"])}
 
 
+_MOJIBAKE = set("£¢¬©®°±µ¶·¤¥§�")
+
+
+def _good_title(line: str) -> bool:
+    """A first line worth using as the title: letter-rich, mojibake-free, not a
+    bare date/letterhead. Otherwise the filename-derived title wins."""
+    if any(c in _MOJIBAKE for c in line):
+        return False
+    if line.count("/") >= 2:                       # 'cBEC-20/r610s/2021-GSr /'
+        return False
+    letters = sum(c.isalpha() for c in line)
+    if letters < max(6, 0.6 * len(line)):          # mostly symbols/digits
+        return False
+    if re.match(r"^[~\-–—.\s]*\d", line):          # starts like a date/number
+        return False
+    return True
+
+
 def _parse_date(m: Optional[re.Match]) -> Optional[date]:
     if not m:
         return None
@@ -57,9 +75,12 @@ def extract_meta(text: str, filename: str, source_url: Optional[str] = None) -> 
     eff = _parse_date(_EFFECTIVE.search(text))
     issue = _parse_date(_DATE.search(text))
 
-    title = filename.rsplit(".", 1)[0].replace("_", " ").strip()
+    # Filename is a clean, stable title. Only override with the document's first
+    # line when that line actually looks like a heading — on scanned/letterhead
+    # PDFs it is mojibake ("cBEC-20/r610s/2021-GSr /") and must not clobber it.
+    title = filename.rsplit(".", 1)[0].replace("_", " ").replace("-", " ").strip()
     first_line = next((l.strip() for l in text.splitlines() if len(l.strip()) > 10), "")
-    if first_line:
+    if first_line and _good_title(first_line):
         title = first_line[:120]
 
     # Deterministic doc_id = filename slug + content hash. Re-ingesting the same
@@ -83,6 +104,6 @@ def extract_meta(text: str, filename: str, source_url: Optional[str] = None) -> 
         valid_from=eff or issue,
         valid_to=None,
         is_active=True,
-        source_url=source_url,
+        source_url=source_url or filename,
         content_hash=chash,
     )

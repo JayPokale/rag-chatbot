@@ -52,11 +52,14 @@ def _bootstrap_corpus() -> None:
     log = get_logger("api")
 
     # Rate seed is cheap + structured -> load synchronously so the SQL route is
-    # ready immediately.
+    # ready immediately. In-memory mode already self-seeds in RatesDB.__init__, so
+    # only Postgres needs an explicit upsert -- and only when empty, else every row
+    # duplicates on each startup (HSN appears twice in results).
     try:
         seed = DATA_DIR / "rates_seed.json"
-        if seed.exists():
-            get_rates_db().upsert([RateRow(**r) for r in json.loads(seed.read_text())])
+        db = get_rates_db()
+        if seed.exists() and db._conn is not None and not db.lookup():
+            db.upsert([RateRow(**r) for r in json.loads(seed.read_text())])
     except Exception as e:
         log.warning("rate seed skipped: %s", e)
 
@@ -110,6 +113,33 @@ def query(body: QueryIn) -> Answer:
 def document(doc_id: str) -> dict:
     """Full document as ordered sections (for in-app 'open document' / 'open section')."""
     return get_store().get_document(doc_id)
+
+
+@app.get("/section/{doc_id}/{chunk_id}")
+def section(doc_id: str, chunk_id: str) -> dict:
+    """One cited provision, with an LLM-cleaned title + body (raw passthrough if
+    the LLM is offline/throttled). Lazy + cached — see llm/section_render."""
+    from ..llm.section_render import render_section
+
+    doc = get_store().get_document(doc_id)
+    secs = doc.get("sections") or []
+    sec = next((s for s in secs if chunk_id in s.get("chunk_ids", [])), None)
+    if sec is None:
+        sec = secs[0] if secs else {}
+    hint = sec.get("section_path") or sec.get("heading") or sec.get("section_number") or ""
+    r = render_section(sec.get("text", ""), hint)
+    return {
+        "doc_id": doc_id,
+        "title": r["title"] or doc.get("title"),
+        "doc_type": doc.get("doc_type"),
+        "source_url": doc.get("source_url"),
+        "effective_date": doc.get("effective_date"),
+        "section_number": sec.get("section_number"),
+        "section_path": sec.get("section_path"),
+        "heading": sec.get("heading"),
+        "text": r["text"],
+        "generated": r["generated"],
+    }
 
 
 @app.post("/feedback")

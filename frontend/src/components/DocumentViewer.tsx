@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { X, ExternalLink, FileText, Loader2 } from "lucide-react";
-import { getDocument, type GstDocument, type DocSection } from "@/lib/api";
+import { X, ExternalLink, FileText, Loader2, Sparkles } from "lucide-react";
+import { getSection, getDocument, type RenderedSection } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 export interface DocRequest {
@@ -10,7 +10,7 @@ export interface DocRequest {
 }
 
 export function DocumentViewer({ request, onClose }: { request: DocRequest | null; onClose: () => void }) {
-  const [doc, setDoc] = useState<GstDocument | null>(null);
+  const [sec, setSec] = useState<RenderedSection | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const open = request !== null;
@@ -23,28 +23,33 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
     return () => document.removeEventListener("keydown", h);
   }, [open, onClose]);
 
-  // fetch on request change
+  // fetch on request change — prefer the LLM-cleaned section endpoint; fall back
+  // to the first section of the document when no specific chunk was cited.
   useEffect(() => {
     if (!request) return;
     let cancelled = false;
-    setDoc(null);
+    setSec(null);
     setErr(null);
     setLoading(true);
-    getDocument(request.docId)
-      .then((d) => !cancelled && setDoc(d))
+
+    const load = async (): Promise<RenderedSection> => {
+      let chunkId = request.focusChunkId;
+      if (!chunkId) {
+        const doc = await getDocument(request.docId);
+        chunkId = doc.sections[0]?.chunk_ids[0];
+        if (!chunkId) throw new Error("no section found");
+      }
+      return getSection(request.docId, chunkId);
+    };
+
+    load()
+      .then((s) => !cancelled && setSec(s))
       .catch((e) => !cancelled && setErr(e instanceof Error ? e.message : "failed to load"))
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
     };
   }, [request]);
-
-  // the cited provision (fall back to first section if the chunk isn't matched)
-  let cited: DocSection | undefined;
-  if (doc) {
-    cited =
-      doc.sections.find((s) => s.chunk_ids.includes(request?.focusChunkId ?? "")) ?? doc.sections[0];
-  }
 
   return (
     <>
@@ -70,17 +75,17 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
           <div className="min-w-0">
             <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-wider text-brand">
               <FileText className="size-3" />
-              Cited section{doc?.doc_type ? ` · ${doc.doc_type}` : ""}
+              Cited section{sec?.doc_type ? ` · ${sec.doc_type}` : ""}
             </div>
-            <h3 className="mt-1 truncate text-sm font-semibold">{doc?.title ?? request?.label ?? "Section"}</h3>
-            {doc?.effective_date && (
-              <p className="mt-0.5 text-xs text-muted-foreground">Effective {doc.effective_date}</p>
+            <h3 className="mt-1 truncate text-sm font-semibold">{sec?.title ?? request?.label ?? "Section"}</h3>
+            {sec?.effective_date && (
+              <p className="mt-0.5 text-xs text-muted-foreground">Effective {sec.effective_date}</p>
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {doc?.source_url && (
+            {sec?.source_url && (
               <a
-                href={doc.source_url}
+                href={sec.source_url}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1 rounded-md border px-2 py-1 text-xs text-brand transition-colors hover:bg-accent"
@@ -103,26 +108,28 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
         <div className="flex-1 overflow-y-auto px-5 py-4">
           {loading && (
             <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> loading section…
+              <Loader2 className="size-4 animate-spin" /> cleaning section…
             </div>
           )}
           {err && <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{err}</div>}
-          {doc && !loading && !cited && (
-            <p className="py-10 text-center text-sm text-muted-foreground">Section not found.</p>
-          )}
-          {cited && !loading && (
+          {sec && !loading && (
             <div className="rounded-xl border border-[oklch(0.72_0.18_280/45%)] bg-brand/10 p-4">
-              {(cited.heading || cited.section_number) && (
+              {(sec.heading || sec.section_number) && (
                 <div className="mb-2 flex items-center gap-2">
-                  {cited.section_number && (
+                  {sec.section_number && (
                     <span className="rounded bg-brand/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-brand">
-                      {cited.section_number}
+                      {sec.section_number}
                     </span>
                   )}
-                  <span className="text-xs font-medium text-muted-foreground">{cited.heading}</span>
+                  <span className="text-xs font-medium text-muted-foreground">{sec.heading}</span>
                 </div>
               )}
-              <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-card-foreground/90">{cited.text}</p>
+              <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-card-foreground/90">{sec.text}</p>
+              {sec.generated && (
+                <p className="mt-3 flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
+                  <Sparkles className="size-3" /> AI-cleaned from source · verify against original
+                </p>
+              )}
             </div>
           )}
         </div>

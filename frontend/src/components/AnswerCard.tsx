@@ -85,7 +85,20 @@ export function AnswerCard({ answer, onOpenDoc }: { answer: Answer; onOpenDoc: (
               className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-secondary/40 px-3 py-2 text-sm transition-colors hover:border-[oklch(0.72_0.18_280/40%)]"
             >
               <span className="font-mono font-semibold text-brand">{c.marker}</span>
-              <span className="min-w-0 flex-1 basis-40">{c.label}</span>
+              <span className="flex min-w-0 flex-1 basis-40 flex-col">
+                <span>{c.label}</span>
+                {(() => {
+                  // Keep only reliable fields: doc_type + date. section_number /
+                  // notification are doc-level artifacts on scanned PDFs and read
+                  // as noise; the clean provision already lives in the label.
+                  const meta = [c.doc_type, c.effective_date].filter(Boolean);
+                  return meta.length ? (
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {meta.join(" · ")}
+                    </span>
+                  ) : null;
+                })()}
+              </span>
               <div className="flex shrink-0 items-center gap-1.5">
                 {c.doc_id && (
                   <button

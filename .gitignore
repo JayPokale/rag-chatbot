@@ -24,6 +24,7 @@ qdrant_data/
 # ingestion/runtime caches (regenerated locally, not for repo)
 data/.ocr_cache.json
 data/.context_cache.json
+data/.section_cache.json
 
 # local tooling / editor / OS
 .claude/
