@@ -39,15 +39,18 @@ def _model():
     # sentence-transformers CrossEncoder: fast tokenizer, robust across
     # transformers versions (FlagReranker's slow-tokenizer path breaks on 5.x).
     # Default to CPU: on a small GPU the bge-m3 embedder already holds most VRAM,
-    # so loading this 568M cross-encoder on CUDA causes OOM. Reranking only ~20
-    # candidates per query, so CPU latency is small. Override with RERANK_DEVICE.
+    # so loading this 568M cross-encoder on CUDA risks OOM. CPU cross-encode is the
+    # dominant query latency, so keep max_length short — legal chunks are short
+    # (<=480 tok) and the first ~256 tokens decide relevance; 512->256 ~halves it.
+    # Override device with RERANK_DEVICE=cuda, length with RERANK_MAX_LENGTH.
     import os
 
     try:
         from sentence_transformers import CrossEncoder  # type: ignore
 
         device = os.getenv("RERANK_DEVICE", "cpu")
-        return CrossEncoder(get_settings().rerank_model, device=device, max_length=512)
+        maxlen = int(os.getenv("RERANK_MAX_LENGTH", "256"))
+        return CrossEncoder(get_settings().rerank_model, device=device, max_length=maxlen)
     except Exception:
         return None
 
@@ -62,8 +65,9 @@ def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) ->
         return hits[:top_n]
     # Scoring every fusion candidate with a 568M cross-encoder is the main query
     # latency (esp. on CPU). The RRF fusion already orders well, so only rerank the
-    # strongest `rerank_candidates` (default 16) — the rest never make top_n anyway.
-    cand = int(os.getenv("RERANK_CANDIDATES", str(s.p("retrieval", "rerank_candidates", default=16))))
+    # strongest `rerank_candidates` — the rest never make top_n anyway. 12 keeps the
+    # top_n=6 cut well-supplied while cutting CPU rerank time vs the old 16.
+    cand = int(os.getenv("RERANK_CANDIDATES", str(s.p("retrieval", "rerank_candidates", default=12))))
     pool = hits[:cand]
     pairs = [(query, h.chunk.text) for h in pool]
     scores = model.predict(pairs)

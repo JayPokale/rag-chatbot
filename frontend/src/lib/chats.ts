@@ -4,6 +4,7 @@ import type { Answer } from "@/lib/api";
 export type Turn =
   | { kind: "user"; text: string }
   | { kind: "bot"; answer: Answer }
+  | { kind: "draft"; text: string; route?: string; confidence?: number }
   | { kind: "error"; text: string };
 
 export interface Chat {
@@ -98,5 +99,18 @@ export function useChats() {
     );
   }, []);
 
-  return { chats, active, activeId, create, select, remove, rename, addTurn };
+  // Replace the last turn of a chat — used to update a streaming draft in place
+  // and to swap it for the final verified answer.
+  const updateLast = useCallback((id: string, turn: Turn) => {
+    setChats((prev) =>
+      prev.map((c) => {
+        if (c.id !== id || c.turns.length === 0) return c;
+        const turns = c.turns.slice(0, -1);
+        turns.push(turn);
+        return { ...c, turns };
+      }),
+    );
+  }, []);
+
+  return { chats, active, activeId, create, select, remove, rename, addTurn, updateLast };
 }

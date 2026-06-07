@@ -59,6 +59,28 @@ def _lexical_support(sentence: str, context: str) -> float:
     return len(toks & _words(context)) / len(toks)
 
 
+# An honest "the context doesn't cover this" sentence makes NO factual claim to
+# ground — it IS the abstention. Flagging it as "unsupported" is a false positive,
+# so these meta-statements are excluded from the unsupported list (real factual
+# claims are still checked normally).
+_INSUFFICIENCY = re.compile(
+    r"context (?:provided |here )?does not|"
+    r"\binsufficient\b|not (?:enough|sufficient) (?:context|information)|"
+    r"cannot be (?:answered|determined)|not possible to determine|"
+    # text-about-the-text verbs only (contain/mention/...): a meta-statement of what
+    # the sources do/don't say. Deliberately NOT allow/permit/apply — those are real
+    # legal claims ("section 17 does not allow credit") that must stay checkable.
+    r"do(?:es)? not (?:contain|provide|mention|reference|address|cover|specify|discuss)|"
+    r"no (?:relevant|sufficient) (?:information|context|provision)|"
+    r"unable to (?:answer|determine)|consult a (?:gst )?professional",
+    re.I,
+)
+
+
+def _is_insufficiency(s: str) -> bool:
+    return bool(_INSUFFICIENCY.search(s))
+
+
 def _parse_unsupported(raw: str) -> Optional[list[str]]:
     """Extract the JSON object from the critic reply. None if unparseable."""
     match = re.search(r"\{.*\}", raw, re.DOTALL)
@@ -102,9 +124,13 @@ def verify(answer: str, context: str) -> dict:
         flagged = _parse_unsupported(raw)
         if flagged is not None:
             real = _real_flags(flagged, answer, threshold)
+            real = [s for s in real if not _is_insufficiency(s)]
             return {"ok": not real, "unsupported": real, "method": "llm_critic"}
         # unparseable critic reply -> fall through to the lexical heuristic below
 
     sentences = _sentences(answer)
-    unsupported = [s for s in sentences if _lexical_support(s, context) < 0.3]
+    unsupported = [
+        s for s in sentences
+        if _lexical_support(s, context) < 0.3 and not _is_insufficiency(s)
+    ]
     return {"ok": not unsupported, "unsupported": unsupported, "method": "lexical_heuristic"}

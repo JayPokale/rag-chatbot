@@ -30,14 +30,26 @@ class Embedder:
         self._maxlen = int(os.getenv("EMBED_MAX_LENGTH", "512"))
         # Reduce CUDA fragmentation OOM on small GPUs during long ingests.
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        # Pin to ONE device. Left unset, BGEM3FlagModel fans encode out over a
+        # multiprocessing pool that forks a full model copy per worker — on a 6 GB
+        # card that stacks ~5× fp16 bge-m3 (~5.6 GB) and OOMs every query. EMBED_DEVICE
+        # overrides ("cuda:0" | "cpu"); default = single GPU if present, else CPU.
+        device = os.getenv("EMBED_DEVICE", "").strip()
+        if not device:
+            try:
+                import torch
+                device = "cuda:0" if torch.cuda.is_available() else "cpu"
+            except Exception:
+                device = "cpu"
+        use_fp16 = device != "cpu"     # fp16 on CPU is unsupported/slow
         try:
             from FlagEmbedding import BGEM3FlagModel  # type: ignore
 
-            self._model = BGEM3FlagModel(self.model_name, use_fp16=True)
+            self._model = BGEM3FlagModel(self.model_name, use_fp16=use_fp16, devices=device)
             self._real = True
             log.info(
-                "loaded real embedder %s (batch=%d, max_length=%d)",
-                self.model_name, self._batch, self._maxlen,
+                "loaded real embedder %s (device=%s, fp16=%s, batch=%d, max_length=%d)",
+                self.model_name, device, use_fp16, self._batch, self._maxlen,
             )
         except Exception as e:  # pragma: no cover - depends on env
             log.warning("embedder fallback (hash) — %s not available: %s", self.model_name, e)

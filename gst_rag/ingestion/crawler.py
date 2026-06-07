@@ -22,13 +22,24 @@ SOURCES = {
 }
 
 
+def _ingest_rank(p: Path) -> int:
+    """Authority order for ingestion. Statutes (the Bare Law / Acts & Rules) carry
+    the canonical text of every provision, so ingest them FIRST: cross-doc dedup is
+    first-wins, so the authoritative copy of a section is the one that survives and
+    instructions/circulars that merely quote it get deduped to it."""
+    n = p.name.lower()
+    if any(k in n for k in ("bare-law", "bare law", "acts-and-rules", "acts_and_rules")):
+        return 0
+    return 1
+
+
 def walk_local(folder: Path | None = None) -> Iterator[Path]:
-    """Yield ingestable files from data/raw (drop-folder ingestion)."""
+    """Yield ingestable files from data/raw (drop-folder ingestion), authority-first."""
     folder = folder or (DATA_DIR / "raw")
     if not folder.exists():
         log.warning("no raw folder at %s", folder)
         return
-    for p in sorted(folder.rglob("*")):
+    for p in sorted(folder.rglob("*"), key=lambda x: (_ingest_rank(x), x.name)):
         if p.suffix.lower() in (".pdf", ".html", ".htm", ".txt", ".md"):
             yield p
 

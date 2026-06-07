@@ -9,11 +9,11 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ..pipeline import answer_query
+from ..pipeline import answer_query, answer_query_stream
 from ..schema import Answer
 from ..vectorstore import get_store
 
@@ -109,10 +109,68 @@ def query(body: QueryIn) -> Answer:
     return answer_query(body.query)
 
 
+@app.post("/query/stream")
+def query_stream(body: QueryIn) -> StreamingResponse:
+    """Server-Sent Events: streams `meta` -> `token`* -> `final` as JSON lines.
+
+    Tokens are the live (unverified) draft; the `final` event carries the
+    verified answer, citations and confidence. See pipeline.answer_query_stream.
+    """
+    import json
+
+    def _events():
+        try:
+            for ev in answer_query_stream(body.query):
+                yield f"data: {json.dumps(ev)}\n\n"
+        except Exception as e:  # pragma: no cover
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+
+    return StreamingResponse(
+        _events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.get("/document/{doc_id}")
 def document(doc_id: str) -> dict:
     """Full document as ordered sections (for in-app 'open document' / 'open section')."""
     return get_store().get_document(doc_id)
+
+
+def _clean_heading(h: str | None, title: str | None) -> str | None:
+    """Keep a heading only if it's a real, short, mojibake-free label — scanned PDFs
+    leave junk like 'o t lr rl >o'>t' or a whole sentence misdetected as a heading."""
+    import re
+
+    from ..citations.resolver import _MOJI
+
+    if not h:
+        return None
+    h = h.strip()
+    if any(c in _MOJI for c in h) or len(h) > 80:
+        return None
+    if not re.search(r"[A-Za-z]{3}", h):                  # 'o t lr rl', 'o'>t'
+        return None
+    if h.endswith(":") or h.count(" ") >= 8:              # a sentence, not a heading
+        return None
+    if title:                                             # echoes/expands the title
+        tl, hl = title.lower(), h.lower()
+        if hl in tl or tl in hl:
+            return None
+    return h
+
+
+def _clean_secnum(n, path: str | None) -> str | None:
+    """Show the section/rule number only if the section path actually backs it —
+    the doc-level section_number ('19') is a whole-PDF artifact, not this chunk's."""
+    import re
+
+    if not n:
+        return None
+    if re.search(rf"\b(?:Section|Rule)\s+{re.escape(str(n))}\b", path or "", re.I):
+        return str(n)
+    return None
 
 
 @app.get("/section/{doc_id}/{chunk_id}")
@@ -134,9 +192,9 @@ def section(doc_id: str, chunk_id: str) -> dict:
         "doc_type": doc.get("doc_type"),
         "source_url": doc.get("source_url"),
         "effective_date": doc.get("effective_date"),
-        "section_number": sec.get("section_number"),
+        "section_number": _clean_secnum(sec.get("section_number"), sec.get("section_path")),
         "section_path": sec.get("section_path"),
-        "heading": sec.get("heading"),
+        "heading": _clean_heading(sec.get("heading"), r["title"]),
         "text": r["text"],
         "generated": r["generated"],
     }

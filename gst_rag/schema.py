@@ -73,6 +73,7 @@ class Chunk(BaseModel):
     chunk_index: int = 0
     parent_section_path: Optional[str] = None    # "Chapter V > Sec 17 > 17(5)(a)"
     cross_refs: list[str] = Field(default_factory=list)  # ["Section 16", "Rule 42"]
+    content_hash: Optional[str] = None           # normalized-text hash for cross-doc dedup
     meta: DocMeta
 
     @staticmethod

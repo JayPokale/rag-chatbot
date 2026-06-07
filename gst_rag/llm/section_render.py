@@ -34,18 +34,34 @@ _SYS = (
 )
 
 
+# In-process memo of the parsed cache, invalidated by file mtime. cached_title()
+# runs per-citation on every query, so re-reading + json-parsing the file each
+# call (esp. as it grows) added avoidable per-query latency.
+_MEMO: dict = {}
+_MEMO_MTIME: float = -1.0
+
+
 def _load() -> dict:
-    if _CACHE.exists():
+    global _MEMO, _MEMO_MTIME
+    try:
+        mtime = _CACHE.stat().st_mtime
+    except OSError:
+        return {}
+    if mtime != _MEMO_MTIME:
         try:
-            return json.loads(_CACHE.read_text())
+            _MEMO = json.loads(_CACHE.read_text())
         except Exception:
-            return {}
-    return {}
+            _MEMO = {}
+        _MEMO_MTIME = mtime
+    return _MEMO
 
 
 def _save(d: dict) -> None:
+    global _MEMO, _MEMO_MTIME
     try:
         _CACHE.write_text(json.dumps(d))
+        _MEMO = d
+        _MEMO_MTIME = _CACHE.stat().st_mtime
     except Exception as e:  # pragma: no cover
         log.warning("section cache save failed: %s", e)
 

@@ -20,3 +20,19 @@ def generate_answer(question: str, hits: list[RetrievalHit]) -> tuple[str, str]:
         max_tokens=s.p("generation", "max_tokens", default=1200),
     )
     return text, ctx
+
+
+def generate_answer_stream(question: str, hits: list[RetrievalHit]):
+    """Stream the draft answer. Returns (token_iterator, context_used). The caller
+    accumulates tokens; the final text is re-verified before being trusted."""
+    s = get_settings()
+    ctx = build_context(hits)
+    prompt = ANSWER_TEMPLATE.format(context=ctx, question=question)
+    tokens = get_llm().stream(
+        prompt,
+        system=SYSTEM_GROUNDED,
+        model="primary",
+        temperature=s.p("generation", "temperature", default=0.1),
+        max_tokens=s.p("generation", "max_tokens", default=1200),
+    )
+    return tokens, ctx

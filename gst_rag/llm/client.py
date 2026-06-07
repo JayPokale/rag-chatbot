@@ -24,10 +24,16 @@ log = get_logger("llm")
 
 
 def _retry_after(resp: "httpx.Response") -> float:
-    """Seconds to wait from a 429's Retry-After header (0 if absent/unparseable)."""
+    """Seconds to wait from a 429's Retry-After header (0 if absent/unparseable).
+
+    Capped low (LLM_RETRY_CAP, default 6s): free tiers send Retry-After=30s, and
+    sleeping 30s×N before failing over to the (also-free) fallback provider makes
+    interactive queries feel hung. Better to give up fast and let complete() switch
+    providers than to honour a 30s wait."""
+    cap = float(os.getenv("LLM_RETRY_CAP", "6"))
     val = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
     try:
-        return min(float(val), 30.0) if val else 0.0
+        return min(float(val), cap) if val else 0.0
     except (TypeError, ValueError):
         return 0.0
 
@@ -128,13 +134,74 @@ class LLMClient:
                     log.error("LLM fallback call failed: %s", e2)
             return self._stub(prompt)
 
+    def stream(
+        self,
+        prompt: str,
+        system: Optional[str] = None,
+        model: str = "primary",
+        temperature: float = 0.1,
+        max_tokens: int = 1000,
+    ):
+        """Yield answer tokens as they arrive (OpenAI-compatible SSE). Falls back to
+        a single whole-string yield for the stub / on stream failure."""
+        if not self._real:
+            yield self._stub(prompt)
+            return
+        msgs = []
+        if system:
+            msgs.append({"role": "system", "content": system})
+        msgs.append({"role": "user", "content": prompt})
+        try:
+            yield from self._post_stream(self.base_url, self.api_key, self._model_id(model),
+                                         msgs, temperature, max_tokens)
+        except Exception as e:  # pragma: no cover
+            log.error("LLM stream failed (%s); falling back to non-stream", e)
+            try:
+                yield self.complete(prompt, system, model, temperature, max_tokens)
+            except Exception:
+                yield self._stub(prompt)
+
+    @staticmethod
+    def _post_stream(base_url: str, api_key: str, model: str, msgs: list,
+                     temperature: float, max_tokens: int):
+        import json as _json
+
+        with httpx.stream(
+            "POST",
+            f"{base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": model,
+                "messages": msgs,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "stream": True,
+            },
+            timeout=120,
+        ) as r:
+            r.raise_for_status()
+            for line in r.iter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    delta = _json.loads(data)["choices"][0]["delta"].get("content")
+                except (KeyError, IndexError, ValueError):
+                    continue
+                if delta:
+                    yield delta
+
     @staticmethod
     def _post(base_url: str, api_key: str, model: str, msgs: list,
               temperature: float, max_tokens: int) -> str:
         # Free tiers (Groq / OpenRouter :free) throttle hard; a burst of verifier +
         # debate calls trips 429. Retry on 429 honouring Retry-After before giving up,
         # so transient rate-limits don't collapse the answer to a stub.
-        retries = int(os.getenv("LLM_MAX_RETRIES", "3"))
+        # 1 retry by default: one quick backoff, then raise so complete() fails over
+        # to the fallback provider (also free) instead of looping on a throttled one.
+        retries = int(os.getenv("LLM_MAX_RETRIES", "1"))
         for attempt in range(retries + 1):
             r = httpx.post(
                 f"{base_url}/chat/completions",

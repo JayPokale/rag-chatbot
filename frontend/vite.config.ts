@@ -16,6 +16,8 @@ export default defineConfig({
       "/query": "http://localhost:8000",
       "/health": "http://localhost:8000",
       "/feedback": "http://localhost:8000",
+      "/document": "http://localhost:8000",
+      "/section": "http://localhost:8000",
     },
   },
   build: { outDir: "dist" },

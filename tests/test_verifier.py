@@ -65,3 +65,35 @@ def test_verify_lexical_path_flags_ungrounded(monkeypatch):
     out = verify(ans, ctx)
     assert out["ok"] is False
     assert out["unsupported"]
+
+
+def test_is_insufficiency_matches_meta_not_claims():
+    assert verifier._is_insufficiency("The context provided does not contain this.")
+    assert verifier._is_insufficiency("This cannot be answered based on the sources.")
+    assert verifier._is_insufficiency("It is not possible to determine the rate.")
+    # plural "do not reference" + text-about-text verb (the multi-hop case)
+    assert verifier._is_insufficiency("Rules 40 and 43 do not reference the Income Tax Act.")
+    assert not verifier._is_insufficiency("ITC on motor vehicles is blocked under section 17(5).")
+    # a real legal claim with 'does not allow' must STILL be checkable, not suppressed
+    assert not verifier._is_insufficiency("Section 17 does not allow credit on motor vehicles.")
+
+
+def test_verify_does_not_flag_honest_abstention(monkeypatch):
+    monkeypatch.setattr(verifier, "get_llm", lambda: _FakeLLM())
+    ctx = "Section 17 lists blocked credits for motor vehicles."
+    ans = ("The context provided does not contain information about depreciation under "
+           "the Income Tax Act. This cannot be answered based on the provided sources.")
+    out = verify(ans, ctx)
+    assert out["ok"] is True
+    assert out["unsupported"] == []
+
+
+def test_verify_still_flags_real_claim_beside_abstention(monkeypatch):
+    monkeypatch.setattr(verifier, "get_llm", lambda: _FakeLLM())
+    ctx = "Section 17 lists blocked credits for motor vehicles."
+    ans = ("The context provided does not cover depreciation. "
+           "Exporters receive a sovereign zircon subsidy under maritime tariff nine.")
+    out = verify(ans, ctx)
+    assert out["ok"] is False
+    assert any("zircon" in s for s in out["unsupported"])
+    assert not any("does not cover" in s for s in out["unsupported"])

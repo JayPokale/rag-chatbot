@@ -139,6 +139,9 @@ class _MemoryStore:
     def count(self) -> int:
         return len(self._rows)
 
+    def seen_hashes(self) -> set[str]:
+        return {r["chunk"].content_hash for r in self._rows if r["chunk"].content_hash}
+
 
 class VectorStore:
     def __init__(self) -> None:
@@ -176,7 +179,7 @@ class VectorStore:
             vectors_config={"dense": qm.VectorParams(size=dim, distance=qm.Distance.COSINE)},
             sparse_vectors_config={"sparse": qm.SparseVectorParams()},
         )
-        for field in ("meta.is_active", "meta.document_type", "meta.effective_date"):
+        for field in ("meta.is_active", "meta.document_type", "meta.effective_date", "content_hash"):
             try:
                 self._client.create_payload_index(
                     self.collection, field_name=field,
@@ -213,6 +216,7 @@ class VectorStore:
                         "parent_text": ch.parent_text,
                         "parent_section_path": ch.parent_section_path,
                         "cross_refs": ch.cross_refs,
+                        "content_hash": ch.content_hash,
                         "meta": ch.meta.model_dump(mode="json"),
                     },
                 )
@@ -244,6 +248,7 @@ class VectorStore:
                 parent_text=pl.get("parent_text"),
                 parent_section_path=pl.get("parent_section_path"),
                 cross_refs=pl.get("cross_refs", []),
+                content_hash=pl.get("content_hash"),
                 meta=pl["meta"],
             )
             # scroll() records carry no score; search() points do.
@@ -318,6 +323,29 @@ class VectorStore:
         if self._client is None:
             return self._mem.count()
         return self._client.count(self.collection).count
+
+    def seen_hashes(self) -> set[str]:
+        """All content hashes already indexed — seeds the cross-doc deduper so
+        incremental ingests dedup against existing data (fresh store -> empty)."""
+        if self._client is None:
+            return self._mem.seen_hashes()
+        out: set[str] = set()
+        offset = None
+        try:
+            while True:
+                pts, offset = self._client.scroll(
+                    self.collection, limit=1000, offset=offset,
+                    with_payload=["content_hash"], with_vectors=False,
+                )
+                for p in pts:
+                    h = (p.payload or {}).get("content_hash")
+                    if h:
+                        out.add(h)
+                if offset is None:
+                    break
+        except Exception as e:
+            log.warning("seen_hashes scan failed: %s", e)
+        return out
 
     def list_documents(self) -> list[dict]:
         """All documents in the store: [{doc_id, title, chunks}], for management."""

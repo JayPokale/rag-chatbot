@@ -31,6 +31,17 @@ debate:
   trigger_on: [ambiguous, conflicting, high_value]
   rounds: 2
 
+dedup:
+  enabled: true             # drop chunks whose normalized text repeats
+  cross_doc: false          # false = only drop repeats WITHIN one document (page
+                            #   headers, closing boilerplate); KEEP identical text that
+                            #   appears in different docs so citations stay diverse —
+                            #   e.g. bare-law Rule 86A and the Guidelines that quote it
+                            #   both remain retrievable.
+                            # true = also drop cross-doc repeats (authority-first ingest
+                            #   keeps the most authoritative copy). Over-aggressive: it
+                            #   collapsed citation diversity, hence default false.
+
 cache:
   enabled: true
   similarity_threshold: 0.95
@@ -44,3 +55,5 @@ generation:
 verifier:
   model: primary            # primary = higher precision (fewer false alarms) | small = cheaper
   fuzzy_threshold: 0.6      # min word-overlap to tie a critic flag to a real answer sentence
+  skip_above_confidence: 0.85  # skip the extra verifier LLM pass when confidence >= this
+                               #   (well-grounded answers rarely fail). 0 = always verify.

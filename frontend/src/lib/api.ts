@@ -71,6 +71,54 @@ export async function queryApi(query: string): Promise<Answer> {
   return r.json();
 }
 
+export interface StreamMeta {
+  route: string;
+  confidence: number;
+  abstained: boolean;
+}
+
+export interface StreamHandlers {
+  onMeta?: (m: StreamMeta) => void;
+  onToken?: (t: string) => void;
+  onFinal?: (a: Answer) => void;
+  onError?: (msg: string) => void;
+}
+
+/** POST /query/stream and dispatch SSE events (meta -> token* -> final). */
+export async function streamQuery(query: string, h: StreamHandlers): Promise<void> {
+  const r = await fetch("/query/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query }),
+  });
+  if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const blocks = buf.split("\n\n");
+    buf = blocks.pop() ?? ""; // keep the trailing partial block
+    for (const block of blocks) {
+      const line = block.split("\n").find((l) => l.startsWith("data:"));
+      if (!line) continue;
+      let ev: { type: string; [k: string]: unknown };
+      try {
+        ev = JSON.parse(line.slice(5).trim());
+      } catch {
+        continue;
+      }
+      if (ev.type === "meta") h.onMeta?.(ev as unknown as StreamMeta);
+      else if (ev.type === "token") h.onToken?.(ev.text as string);
+      else if (ev.type === "final") h.onFinal?.(ev.answer as Answer);
+      else if (ev.type === "error") h.onError?.(ev.message as string);
+    }
+  }
+}
+
 export async function getDocument(docId: string): Promise<GstDocument> {
   const r = await fetch(`/document/${encodeURIComponent(docId)}`);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);

@@ -23,7 +23,24 @@ def _rrf(rank_lists: list[list[RetrievalHit]], k: int = 60) -> list[RetrievalHit
         h = best[cid]
         fused.append(RetrievalHit(chunk=h.chunk, score=sc, source="hybrid"))
     fused.sort(key=lambda x: x.score, reverse=True)
-    return fused
+    # backstop dedup, consistent with the ingest-time policy (dedup.cross_doc): by
+    # default collapse only an identical passage from the SAME doc (key = doc_id+hash),
+    # so cross-doc copies — bare-law Rule 86A and a circular that quotes it — both
+    # survive for citation diversity. With cross_doc on, collapse by bare hash too.
+    cross_doc = bool(get_settings().p("dedup", "cross_doc", default=False))
+    seen: set = set()
+    deduped: list[RetrievalHit] = []
+    for h in fused:
+        ch = h.chunk
+        if not ch.content_hash:
+            deduped.append(h)
+            continue
+        key = ch.content_hash if cross_doc else (ch.doc_id, ch.content_hash)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(h)
+    return deduped
 
 
 def hybrid_retrieve(query: str, flt: Optional[dict] = None, top_k: Optional[int] = None):

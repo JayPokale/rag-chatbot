@@ -15,7 +15,7 @@ import re
 from typing import Iterable
 
 from ..config import get_settings
-from ..schema import Chunk, DocMeta
+from ..schema import Chunk, DocMeta, content_hash
 from .markers import HEAD_PREFIX, HSEP
 from .semantic import semantic_split
 from .tokenize import count_tokens, effective_max_tokens
@@ -46,6 +46,12 @@ _MIN_STATUTE_ANCHORS = 3   # >= this many Section/Rule anchors => treat as statu
 def _strip_markers(text: str) -> str:
     """Remove layout sentinels, keeping the heading text itself."""
     return _MARKER.sub("", text)
+
+
+def _norm_for_hash(text: str) -> str:
+    """Normalize for cross-doc dedup: the same legal text quoted in different docs
+    (with varying whitespace / casing) hashes identically, so the repeat is dropped."""
+    return re.sub(r"\s+", " ", text).strip().lower()
 
 
 def _find_cross_refs(text: str) -> list[str]:
@@ -146,12 +152,10 @@ class LegalSplitter:
             return
         is_legal = header.startswith(("Section", "Rule"))
         if is_legal:
-            # statute body: split by sub-section / clause, keep parent header
-            positions = sorted(
-                [m.start() for m in _SUBSEC.finditer(body)]
-                + [m.start() for m in _CLAUSE.finditer(body)]
-            )
-            pieces = list(self._clause_split(body, positions)) if positions else [body]
+            # statute body: keep each sub-section whole when it fits the budget (its
+            # chapeau "...only if—" and conditions travel together); break only an
+            # over-budget sub-section, and then at clause/proviso boundaries.
+            pieces = list(self._statute_subsplit(body, budget)) or [body]
         elif self.semantic_fallback:
             # unstructured prose: split on meaning shifts
             pieces = semantic_split(body, budget)
@@ -170,24 +174,62 @@ class LegalSplitter:
                 else:
                     yield win
 
-    def _clause_split(self, body: str, positions: list[int]) -> Iterable[str]:
-        positions = [0] + [p for p in positions if p > 0]
-        pieces: list[str] = []
-        for i, start in enumerate(positions):
-            end = positions[i + 1] if i + 1 < len(positions) else len(body)
-            piece = body[start:end].strip()
+    def _statute_subsplit(self, body: str, budget: int) -> Iterable[str]:
+        """Split an over-budget statute body sub-section-first. A sub-section that
+        fits the budget stays whole — chapeau and clauses together, which is what
+        keeps the conditions readable. Only a sub-section that itself exceeds the
+        budget is broken further, at clause/proviso boundaries."""
+        subs = [m.start() for m in _SUBSEC.finditer(body)]
+        bounds = subs if (subs and subs[0] == 0) else ([0] + subs if subs else [0])
+        for i, start in enumerate(bounds):
+            end = bounds[i + 1] if i + 1 < len(bounds) else len(body)
+            seg = body[start:end].strip()
+            if not seg:
+                continue
+            if count_tokens(seg) <= budget:
+                yield seg
+            else:
+                yield from self._clause_level(seg, budget)
+
+    def _clause_level(self, seg: str, budget: int) -> Iterable[str]:
+        """Break one over-budget sub-section at clause '(a)/(b)' and proviso
+        ('Provided that') boundaries, keeping the leading chapeau attached to each
+        clause so a bare '(b) such tax has been paid' keeps its 'only if—' framing.
+        Tiny stranded fragments merge into their predecessor."""
+        cuts = sorted(
+            [m.start() for m in _CLAUSE.finditer(seg)]
+            + [m.start() for m in _PROVISO.finditer(seg)]
+        )
+        cuts = [c for c in cuts if c > 0]
+        if not cuts:
+            yield from self._window(seg, budget)
+            return
+        chapeau = seg[: cuts[0]].strip()
+        # carry the chapeau only if it is a short framing line, not a whole paragraph
+        if not (0 < count_tokens(chapeau) <= max(self.min_piece_tokens, budget // 4)):
+            chapeau = ""
+        raw: list[str] = []
+        for i, start in enumerate(cuts):
+            end = cuts[i + 1] if i + 1 < len(cuts) else len(seg)
+            piece = seg[start:end].strip()
             if piece:
-                pieces.append(piece)
+                raw.append(piece)
         # merge a too-small fragment into its neighbour so a single condition/proviso
-        # is never stranded alone in its own chunk (overlap intent, row 6)
+        # is never stranded alone in its own chunk
         merged: list[str] = []
-        for piece in pieces:
+        for piece in raw:
             if merged and count_tokens(piece) < self.min_piece_tokens:
                 merged[-1] = f"{merged[-1]} {piece}"
             else:
                 merged.append(piece)
         for piece in merged:
-            yield piece
+            if chapeau and not piece.startswith(chapeau):
+                unit = f"{chapeau} {piece}"
+                # if the chapeau pushed it over budget, drop it (downstream windowing
+                # would otherwise just split the chapeau back off)
+                yield unit if count_tokens(unit) <= budget else piece
+            else:
+                yield piece
 
     def _window(self, text: str, budget: int, overlap: int | None = None) -> Iterable[str]:
         overlap = self.overlap_sentences if overlap is None else overlap
@@ -231,9 +273,14 @@ class LegalSplitter:
             reserve = count_tokens(f"[{crumb}] ") if (self.inject_parent and crumb) else 0
             budget = max(32, self.max_tokens - reserve)
             for piece in self._maybe_subsplit(header, body, budget):
+                # drop junk fragments (a stray "(a)", a page number, an OCR speck):
+                # too small to be a real provision, they only dilute retrieval.
+                if count_tokens(piece) < 3:
+                    continue
                 text_unit = piece
                 if self.inject_parent and crumb and not piece.startswith(crumb):
                     text_unit = f"[{crumb}] {piece}"
+                norm = _norm_for_hash(piece)
                 chunks.append(
                     Chunk(
                         chunk_id=Chunk.make_id(meta.doc_id, idx),
@@ -243,6 +290,7 @@ class LegalSplitter:
                         chunk_index=idx,
                         parent_section_path=full_path or None,
                         cross_refs=_find_cross_refs(piece),
+                        content_hash=content_hash(norm) if norm else None,
                         meta=meta,
                     )
                 )

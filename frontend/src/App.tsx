@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Menu, PanelLeftClose, CircleDot, CircleOff, Plus } from "lucide-react";
-import { queryApi, healthApi } from "@/lib/api";
+import { streamQuery, healthApi } from "@/lib/api";
 import { useChats } from "@/lib/chats";
 import { Sidebar } from "@/components/Sidebar";
 import { Home } from "@/components/Home";
@@ -10,7 +10,7 @@ import { Thinking } from "@/components/Thinking";
 import { DocumentViewer, type DocRequest } from "@/components/DocumentViewer";
 
 export default function App() {
-  const { chats, active, activeId, create, select, remove, rename, addTurn } = useChats();
+  const { chats, active, activeId, create, select, remove, rename, addTurn, updateLast } = useChats();
   const [busy, setBusy] = useState(false);
   const [sidebar, setSidebar] = useState(false);
   const [docReq, setDocReq] = useState<DocRequest | null>(null);
@@ -32,13 +32,29 @@ export default function App() {
     if (!q || busy || !active) return;
     const id = active.id;
     addTurn(id, { kind: "user", text: q });
+    addTurn(id, { kind: "draft", text: "" }); // placeholder we stream into
     setBusy(true);
+    let draft = "";
+    let route: string | undefined;
+    let confidence: number | undefined;
     try {
-      const answer = await queryApi(q);
-      addTurn(id, { kind: "bot", answer });
+      await streamQuery(q, {
+        onMeta: (m) => {
+          route = m.route;
+          confidence = m.confidence;
+          updateLast(id, { kind: "draft", text: draft, route, confidence });
+        },
+        onToken: (t) => {
+          draft += t;
+          updateLast(id, { kind: "draft", text: draft, route, confidence });
+        },
+        onFinal: (answer) => updateLast(id, { kind: "bot", answer }),
+        onError: (msg) =>
+          updateLast(id, { kind: "error", text: `Stream error: ${msg}` }),
+      });
     } catch (e) {
       const msg = e instanceof Error ? e.message : "unknown error";
-      addTurn(id, { kind: "error", text: `Request failed: ${msg}. Is the backend running on :8000?` });
+      updateLast(id, { kind: "error", text: `Request failed: ${msg}. Is the backend running on :8000?` });
     } finally {
       setBusy(false);
     }
@@ -129,6 +145,21 @@ export default function App() {
                     );
                   }
                   if (t.kind === "bot") return <AnswerCard key={i} answer={t.answer} onOpenDoc={setDocReq} />;
+                  if (t.kind === "draft") {
+                    if (!t.text) return <Thinking key={i} />; // pre-first-token
+                    return (
+                      <div key={i} className="animate-fade-up rounded-2xl border bg-card/60 px-4 py-3">
+                        <div className="mb-1.5 flex items-center gap-2 font-mono text-[10px] uppercase tracking-wider text-brand">
+                          <span className="inline-block size-1.5 animate-pulse rounded-full bg-brand" />
+                          drafting{t.route ? ` · ${t.route}` : ""} · verifying after
+                        </div>
+                        <p className="whitespace-pre-wrap text-sm leading-relaxed text-card-foreground/90">
+                          {t.text}
+                          <span className="ml-0.5 inline-block h-4 w-1.5 -translate-y-px animate-pulse bg-brand/70 align-middle" />
+                        </p>
+                      </div>
+                    );
+                  }
                   return (
                     <div
                       key={i}
@@ -138,7 +169,6 @@ export default function App() {
                     </div>
                   );
                 })}
-                {busy && <Thinking />}
               </div>
             )}
             {empty && busy && (

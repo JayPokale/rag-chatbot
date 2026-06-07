@@ -15,6 +15,27 @@ _MARKER = re.compile(r"\[(\d+)\]")
 _MOJI = set("£¢¬©®°±µ¶·¤¥§�")
 _HASH_SUFFIX = re.compile(r"-[0-9a-f]{12,}$")
 _PROV = re.compile(r"\b(?:Section|Rule)\s+\d+[A-Z]?(?:\([0-9A-Za-z]+\))*", re.I)
+_PARA = re.compile(r"\b(\d+(?:\.\d+)+)\b")   # paragraph/clause numbering: 3.1, 3.1.1
+
+
+def _para_num(path: str) -> str:
+    """Extract a paragraph/clause number (3.1.1, 3.1) from a section path, deepest
+    segment first. These tokens survive OCR even when the surrounding words are
+    garbled, so they disambiguate citations from the same heavily-scanned doc."""
+    for seg in reversed([s.strip() for s in (path or "").split(">") if s.strip()]):
+        m = _PARA.search(seg)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _norm_lbl(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def _echoes(a: str, b: str) -> bool:
+    """True when two labels are the same up to punctuation/whitespace/case."""
+    return bool(_norm_lbl(a)) and _norm_lbl(a) == _norm_lbl(b)
 
 
 def _doc_name(m) -> str:
@@ -50,14 +71,21 @@ def _clean_seg(s: str) -> bool:
 
 def _provision(path: str, m) -> str:
     """Best clean provision label from the (often garbled) section path."""
+    doc = _doc_name(m)
     if path:
         segs = [seg.strip() for seg in path.split(">") if seg.strip()]
-        for seg in reversed(segs):           # prefer the most specific clean leaf
-            if _clean_seg(seg):
+        for seg in reversed(segs):           # most specific clean leaf that isn't the doc echo
+            if _clean_seg(seg) and not _echoes(seg, doc):
                 return seg
+        para = _para_num(path)               # garbled leaf, but the para number is intact
+        if para:
+            return f"¶{para}"
         mref = _PROV.search(path)            # else any 'Section N' / 'Rule N' mention
         if mref:
             return mref.group(0)
+        for seg in reversed(segs):           # last resort: any clean seg (caller drops echoes)
+            if _clean_seg(seg):
+                return seg
     if m.notification_number:
         return f"Notification {m.notification_number}"
     if m.circular_number:
@@ -78,12 +106,33 @@ def _cite_label(ch) -> str:
     else:
         doc = _doc_name(m)
         prov = _provision(ch.parent_section_path or "", m)
+        if prov and _echoes(prov, doc):      # never emit 'X — X'
+            prov = ""
         label = f"{doc} — {prov}" if prov else doc
     # Date matters for legal citations (which version / instruction).
     dt = m.effective_date or m.issue_date
     if dt:
         label += f" · {dt.strftime('%d %b %Y')}"
     return label
+
+
+def _disambiguate(cites: list[Citation]) -> list[Citation]:
+    """No two citations may share an identical visible label. Collisions get a
+    paragraph suffix (— ¶3.1.1) when one is recoverable from the path, else a · #n
+    ordinal — so the UI never shows two rows that look the same."""
+    from collections import Counter
+
+    counts = Counter(c.label for c in cites)
+    final: set[str] = set()
+    for i, c in enumerate(cites, 1):
+        if counts[c.label] > 1:
+            para = _para_num(c.section_path or "")
+            cand = f"{c.label} — ¶{para}" if (para and f"¶{para}" not in c.label) else ""
+            if not cand or cand in final:
+                cand = f"{c.label} · #{i}"
+            c.label = cand
+        final.add(c.label)
+    return cites
 
 
 def resolve_citations(answer_text: str, hits: list[RetrievalHit]) -> list[Citation]:
@@ -122,4 +171,4 @@ def resolve_citations(answer_text: str, hits: list[RetrievalHit]) -> list[Citati
                     section_path=h.chunk.parent_section_path,
                 )
             )
-    return cites
+    return _disambiguate(cites)

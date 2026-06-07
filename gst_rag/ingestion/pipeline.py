@@ -29,6 +29,21 @@ def ingest_document(text: str, meta: DocMeta, doc_head: str | None = None) -> in
     chunks = split_document(text, meta)
     if not chunks:
         return 0
+    # dedup: drop chunks whose normalized text already appeared. Default is PER-DOC
+    # (page headers + boilerplate); dedup.cross_doc additionally drops repeats across
+    # docs. Skips the graph/embed/upsert work for the dropped repeats entirely.
+    from ..config import get_settings
+
+    if get_settings().p("dedup", "enabled", default=True):
+        from .dedup import get_deduper
+
+        before = len(chunks)
+        chunks = get_deduper().filter_new(chunks)
+        if len(chunks) < before:
+            log.info("dedup: kept %d/%d chunks (%d repeats dropped) for %s",
+                     len(chunks), before, before - len(chunks), meta.cite_label())
+        if not chunks:
+            return 0
     # contextual retrieval (flag-gated): prepend a 1-line LLM context to each chunk
     # *before* embedding so the situating sentence is part of the indexed vector.
     from ..chunking.contextual import contextualize
