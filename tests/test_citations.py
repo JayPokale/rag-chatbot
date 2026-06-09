@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import gst_rag.llm.section_render as sr
 from gst_rag.citations.resolver import (
-    _cite_label, _echoes, _para_num, _provision, resolve_citations,
+    _cite_label, _echoes, _para_num, _provision, _section_from_path, resolve_citations,
 )
 from gst_rag.schema import Chunk, DocMeta, DocType, RetrievalHit
 
@@ -27,6 +27,15 @@ def test_para_num_extracts_from_garbled_path():
 def test_echoes():
     assert _echoes("Guidelines on Rule 86A", "Guidelines On Rule 86A")
     assert not _echoes("Rule 86A", "Guidelines On Rule 86A")
+
+
+def test_section_from_path_prefers_breadcrumb():
+    # per-chunk section comes from the path, not the doc-level '73' artifact
+    assert _section_from_path("CGST Act > Chapter V > Section 17", "73") == "17"
+    assert _section_from_path("CGST Act > Chapter VIII > Rule 42", "73") == "42"
+    assert _section_from_path("Guidelines on Rule 86A > 3.1.1 garble", "73") == "86A"
+    # no provision in the path -> fall back to the doc-level value
+    assert _section_from_path("Some Title > Introduction", "9") == "9"
 
 
 def test_provision_uses_para_when_leaf_garbled():

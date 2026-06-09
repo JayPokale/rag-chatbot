@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { X, ExternalLink, FileText, Loader2, Sparkles } from "lucide-react";
+import { X, ExternalLink, FileText, Loader2, Sparkles, AlertCircle } from "lucide-react";
 import { getSection, getDocument, type RenderedSection } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -9,10 +9,17 @@ export interface DocRequest {
   label: string;
 }
 
+const isHttp = (u?: string | null): u is string => !!u && /^https?:\/\//i.test(u);
+
+type State =
+  | { phase: "loading" }
+  | { phase: "error"; message: string }
+  | { phase: "ready"; section: RenderedSection; nearest: boolean };
+
+/** Slide-over panel showing a cited section's text (LLM-cleaned by the backend,
+ *  raw passthrough when the LLM is offline). Fetches fresh on every request. */
 export function DocumentViewer({ request, onClose }: { request: DocRequest | null; onClose: () => void }) {
-  const [sec, setSec] = useState<RenderedSection | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [state, setState] = useState<State>({ phase: "loading" });
   const open = request !== null;
 
   // Esc to close
@@ -23,33 +30,39 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
     return () => document.removeEventListener("keydown", h);
   }, [open, onClose]);
 
-  // fetch on request change — prefer the LLM-cleaned section endpoint; fall back
-  // to the first section of the document when no specific chunk was cited.
+  // Fetch the cited section. When no specific chunk was cited we resolve the
+  // document's first section instead and flag it "nearest" so the panel is
+  // honest about not pinpointing the exact clause.
   useEffect(() => {
     if (!request) return;
     let cancelled = false;
-    setSec(null);
-    setErr(null);
-    setLoading(true);
+    setState({ phase: "loading" });
 
-    const load = async (): Promise<RenderedSection> => {
+    (async () => {
       let chunkId = request.focusChunkId;
+      let nearest = false;
       if (!chunkId) {
+        nearest = true;
         const doc = await getDocument(request.docId);
         chunkId = doc.sections[0]?.chunk_ids[0];
-        if (!chunkId) throw new Error("no section found");
+        if (!chunkId) throw new Error("This source has no readable section.");
       }
-      return getSection(request.docId, chunkId);
-    };
+      const section = await getSection(request.docId, chunkId);
+      return { section, nearest };
+    })()
+      .then((r) => !cancelled && setState({ phase: "ready", ...r }))
+      .catch(
+        (e) =>
+          !cancelled &&
+          setState({ phase: "error", message: e instanceof Error ? e.message : "Failed to load section." }),
+      );
 
-    load()
-      .then((s) => !cancelled && setSec(s))
-      .catch((e) => !cancelled && setErr(e instanceof Error ? e.message : "failed to load"))
-      .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
     };
   }, [request]);
+
+  const section = state.phase === "ready" ? state.section : null;
 
   return (
     <>
@@ -75,17 +88,19 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
           <div className="min-w-0">
             <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-wider text-brand">
               <FileText className="size-3" />
-              Cited section{sec?.doc_type ? ` · ${sec.doc_type}` : ""}
+              Cited section{section?.doc_type ? ` · ${section.doc_type}` : ""}
             </div>
-            <h3 className="mt-1 truncate text-sm font-semibold">{sec?.title ?? request?.label ?? "Section"}</h3>
-            {sec?.effective_date && (
-              <p className="mt-0.5 text-xs text-muted-foreground">Effective {sec.effective_date}</p>
+            <h3 className="mt-1 truncate text-sm font-semibold">
+              {section?.title ?? request?.label ?? "Section"}
+            </h3>
+            {section?.effective_date && (
+              <p className="mt-0.5 text-xs text-muted-foreground">Effective {section.effective_date}</p>
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {sec?.source_url && (
+            {isHttp(section?.source_url) && (
               <a
-                href={sec.source_url}
+                href={section!.source_url!}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1 rounded-md border px-2 py-1 text-xs text-brand transition-colors hover:bg-accent"
@@ -106,31 +121,49 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
 
         {/* body */}
         <div className="flex-1 overflow-y-auto px-5 py-4">
-          {loading && (
+          {state.phase === "loading" && (
             <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> cleaning section…
+              <Loader2 className="size-4 animate-spin" /> loading section…
             </div>
           )}
-          {err && <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{err}</div>}
-          {sec && !loading && (
-            <div className="rounded-xl border border-[oklch(0.72_0.18_280/45%)] bg-brand/10 p-4">
-              {(sec.heading || sec.section_number) && (
-                <div className="mb-2 flex items-center gap-2">
-                  {sec.section_number && (
-                    <span className="rounded bg-brand/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-brand">
-                      {sec.section_number}
-                    </span>
-                  )}
-                  <span className="text-xs font-medium text-muted-foreground">{sec.heading}</span>
-                </div>
-              )}
-              <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-card-foreground/90">{sec.text}</p>
-              {sec.generated && (
-                <p className="mt-3 flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
-                  <Sparkles className="size-3" /> AI-cleaned from source · verify against original
+
+          {state.phase === "error" && (
+            <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+              <AlertCircle className="mt-0.5 size-4 shrink-0" />
+              <span>{state.message}</span>
+            </div>
+          )}
+
+          {state.phase === "ready" && (
+            <>
+              {state.nearest && (
+                <p className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                  No exact clause was pinpointed — showing the document's opening section.
                 </p>
               )}
-            </div>
+              <div className="rounded-xl border border-[oklch(0.72_0.18_280/45%)] bg-brand/10 p-4">
+                {(state.section.heading || state.section.section_number) && (
+                  <div className="mb-2 flex items-center gap-2">
+                    {state.section.section_number && (
+                      <span className="rounded bg-brand/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-brand">
+                        {state.section.section_number}
+                      </span>
+                    )}
+                    {state.section.heading && (
+                      <span className="text-xs font-medium text-muted-foreground">{state.section.heading}</span>
+                    )}
+                  </div>
+                )}
+                <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed text-card-foreground/90">
+                  {state.section.text}
+                </p>
+                {state.section.generated && (
+                  <p className="mt-3 flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
+                    <Sparkles className="size-3" /> AI-cleaned from source · verify against original
+                  </p>
+                )}
+              </div>
+            </>
           )}
         </div>
       </aside>

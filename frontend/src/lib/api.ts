@@ -61,11 +61,16 @@ export interface Health {
   indexed_chunks: number;
 }
 
-export async function queryApi(query: string): Promise<Answer> {
+export interface ChatMsg {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export async function queryApi(query: string, history: ChatMsg[] = []): Promise<Answer> {
   const r = await fetch("/query", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify({ query, history }),
   });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
@@ -85,11 +90,15 @@ export interface StreamHandlers {
 }
 
 /** POST /query/stream and dispatch SSE events (meta -> token* -> final). */
-export async function streamQuery(query: string, h: StreamHandlers): Promise<void> {
+export async function streamQuery(
+  query: string,
+  history: ChatMsg[],
+  h: StreamHandlers,
+): Promise<void> {
   const r = await fetch("/query/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query }),
+    body: JSON.stringify({ query, history }),
   });
   if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
 

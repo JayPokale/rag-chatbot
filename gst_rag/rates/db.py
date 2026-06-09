@@ -16,6 +16,11 @@ from ..schema import RateRow
 
 log = get_logger("rates")
 
+# Bi-temporal: VALID time (effective_date..valid_to) = when the rate is/was in force;
+# TRANSACTION time (tx_from..tx_to) = when WE knew it. valid_to IS NULL = in force;
+# tx_to IS NULL = current knowledge. Both axes let us answer "what was the rate on
+# date X, as best we knew on date Y" — the audit question. ALTERs migrate an existing
+# (pre-tx) table in place.
 DDL = """
 CREATE TABLE IF NOT EXISTS gst_rates (
     id SERIAL PRIMARY KEY,
@@ -23,11 +28,18 @@ CREATE TABLE IF NOT EXISTS gst_rates (
     description TEXT,
     cgst NUMERIC, sgst NUMERIC, igst NUMERIC, cess NUMERIC DEFAULT 0,
     effective_date DATE,
-    valid_to DATE,                 -- bitemporal: NULL = current
+    valid_to DATE,
+    tx_from TIMESTAMPTZ DEFAULT now(),
+    tx_to   TIMESTAMPTZ,
     notification_ref TEXT,
     source_url TEXT
 );
+ALTER TABLE gst_rates ADD COLUMN IF NOT EXISTS tx_from TIMESTAMPTZ DEFAULT now();
+ALTER TABLE gst_rates ADD COLUMN IF NOT EXISTS tx_to   TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_rates_hsn ON gst_rates(hsn_code);
+CREATE INDEX IF NOT EXISTS idx_rates_eff ON gst_rates(effective_date);
+CREATE INDEX IF NOT EXISTS idx_rates_valid_to ON gst_rates(valid_to);
+CREATE INDEX IF NOT EXISTS idx_rates_tx_to ON gst_rates(tx_to);
 """
 
 
@@ -53,7 +65,17 @@ class RatesDB:
             for r in json.loads(seed.read_text()):
                 self._mem.append(RateRow(**r))
 
+    @property
+    def connected(self) -> bool:
+        """True when backed by real Postgres; False = in-memory fallback (for /health)."""
+        return self._conn is not None
+
     def upsert(self, rows: list[RateRow]) -> None:
+        # TODO(rate-grounding): rate rows should be EXTRACTED from ingested rate
+        # notifications, not the static seed. The ingest pipeline is the hook — when a
+        # rate-schedule doc is parsed, build RateRow(s) and call this upsert() (set
+        # tx_to=now() on the superseded prior row for audit). See data/rates_seed.json
+        # for the bootstrap shape. Out of scope for this task.
         if self._conn is None:
             self._mem.extend(rows)
             return
@@ -69,7 +91,7 @@ class RatesDB:
         self._conn.commit()
 
     def lookup(self, hsn: Optional[str] = None, keyword: Optional[str] = None,
-               as_of: Optional[date] = None) -> list[RateRow]:
+               as_of: Optional[date] = None, known_as_of=None) -> list[RateRow]:
         if self._conn is None:
             return self._mem_lookup(hsn, keyword, as_of)
         clauses, params = [], []
@@ -79,6 +101,7 @@ class RatesDB:
         if keyword:
             clauses.append("description ILIKE %s")
             params.append(f"%{keyword}%")
+        # VALID time (when the rate is in force)
         if as_of:
             clauses.append("(effective_date IS NULL OR effective_date <= %s)")
             params.append(as_of)
@@ -86,6 +109,14 @@ class RatesDB:
             params.append(as_of)
         else:
             clauses.append("valid_to IS NULL")  # current law
+        # TRANSACTION time (what we knew, and when) — audit time-travel
+        if known_as_of:
+            clauses.append("tx_from <= %s")
+            params.append(known_as_of)
+            clauses.append("(tx_to IS NULL OR tx_to > %s)")
+            params.append(known_as_of)
+        else:
+            clauses.append("tx_to IS NULL")     # current knowledge
         where = " AND ".join(clauses) or "TRUE"
         with self._conn.cursor() as cur:
             cur.execute(

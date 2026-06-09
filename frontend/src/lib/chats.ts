@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Answer } from "@/lib/api";
+import type { Answer, ChatMsg } from "@/lib/api";
 
 export type Turn =
   | { kind: "user"; text: string }
@@ -42,6 +42,37 @@ export function newChat(): Chat {
   return { id: uid(), title: "New chat", turns: [], createdAt: Date.now() };
 }
 
+/** Resolved (user/bot) turns -> LLM-style history for the backend. Drafts/errors
+ *  are dropped; only completed exchanges carry context. Bounded to the last few. */
+export function toHistory(turns: Turn[], max = 6): ChatMsg[] {
+  const msgs: ChatMsg[] = [];
+  for (const t of turns) {
+    if (t.kind === "user") msgs.push({ role: "user", content: t.text });
+    else if (t.kind === "bot") msgs.push({ role: "assistant", content: t.answer.text });
+  }
+  return msgs.slice(-max);
+}
+
+// --- URL <-> active-chat id (?c=<id>), no router dependency ---
+function idFromUrl(): string {
+  try {
+    return new URLSearchParams(window.location.search).get("c") || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeUrl(id: string): void {
+  try {
+    const u = new URL(window.location.href);
+    if (u.searchParams.get("c") === id) return;
+    u.searchParams.set("c", id);
+    window.history.pushState({ c: id }, "", u);
+  } catch {
+    /* non-fatal */
+  }
+}
+
 /** Chat-session store backed by localStorage. */
 export function useChats() {
   const [chats, setChats] = useState<Chat[]>(() => {
@@ -50,10 +81,30 @@ export function useChats() {
   });
   const [activeId, setActiveId] = useState<string>(() => "");
 
-  // pick an active chat once on mount
+  // pick an active chat once on mount: prefer the id in the URL (?c=) when it
+  // points at a real chat, else the most recent one.
   useEffect(() => {
-    setActiveId((cur) => cur || chats[0]?.id || "");
+    setActiveId((cur) => {
+      if (cur) return cur;
+      const fromUrl = idFromUrl();
+      if (fromUrl && chats.some((c) => c.id === fromUrl)) return fromUrl;
+      return chats[0]?.id || "";
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // keep the URL in sync with the active chat + react to back/forward.
+  useEffect(() => {
+    if (activeId) writeUrl(activeId);
+  }, [activeId]);
+
+  useEffect(() => {
+    const onPop = () => {
+      const id = idFromUrl();
+      if (id) setActiveId(id);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
   }, []);
 
   useEffect(() => persist(chats), [chats]);

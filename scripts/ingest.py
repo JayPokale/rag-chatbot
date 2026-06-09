@@ -32,6 +32,16 @@ def main() -> None:
         for p in walk_local(target):
             total += ingest_path(p)
     load_rates()
+    # Flush the semantic cache so a changed corpus can't serve stale answers. With
+    # Redis (shared) this clears the cache the API reads too; with the in-memory cache
+    # it only clears THIS process — restart the API (or use Redis) to drop its cache.
+    try:
+        from gst_rag.cache import get_cache
+
+        dropped = get_cache().invalidate_all()
+        log.info("cache flush: %d entries dropped", dropped)
+    except Exception as e:
+        log.warning("cache flush skipped: %s", e)
     # Flush embedded (file-mode) Qdrant to disk before exit, else the data is lost.
     from gst_rag.vectorstore import get_store
 

@@ -17,18 +17,30 @@ QUESTION: {question}
 Write a precise, grounded answer following the system rules. Use [n] citation markers."""
 
 
-def build_context(hits, max_block_chars: int = 3000, total_char_budget: int = 24000) -> str:
+def build_context(hits, max_block_chars: int = 1800, total_char_budget: int = 10000) -> str:
     """Assemble cited context blocks under a size budget.
 
     Real statute sections (parent_text) can be large; without a cap the prompt
     overflows the LLM request limit (Groq returns 413). Truncate each block and
     stop once the total budget is hit, preserving [n] markers for citations.
+
+    Budget kept modest (10k chars ~ 2.5k tokens) so the generate + verify passes fit
+    the free-tier tokens-per-minute cap — an over-large context was a top contributor
+    to the 429 -> stub problem. The top ~4-5 reranked provisions still fit, which is
+    what a grounded GST answer needs. Widen once the LLM is self-hosted.
     """
     blocks = []
     used = 0
     for i, h in enumerate(hits, 1):
         ch = h.chunk
-        body = (ch.parent_text or ch.text)[:max_block_chars]
+        # small-to-big feeds the parent section for context, but a parent larger than
+        # the block budget is truncated FROM THE TOP — which can drop the very clause
+        # that matched (e.g. §17(5)(a) motor vehicles sits deep in a long §17, so a
+        # top-truncated parent shows only §17(1)-(2) and the LLM says "context doesn't
+        # mention motor vehicles"). When the parent overflows, use the precise matched
+        # chunk text instead, so the relevant provision is never truncated away.
+        full = ch.parent_text or ch.text or ""
+        body = (full if len(full) <= max_block_chars else (ch.text or full))[:max_block_chars]
         ref = ch.meta.cite_label()
         eff = ch.meta.effective_date or "n/a"
         block = f"[{i}] ({ref} | effective {eff})\n{body}"

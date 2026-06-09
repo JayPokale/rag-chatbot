@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -88,8 +88,45 @@ def _bootstrap_corpus() -> None:
     log.info("bootstrap ingest started in background")
 
 
+@app.on_event("startup")
+def _bootstrap_graph() -> None:
+    """Cross-process graph safety net. index_chunk runs in the INGEST process, so when
+    the graph backend is in-memory (Neo4j down) the API process would query an empty
+    graph and multi-hop would be a no-op. If Neo4j is connected the graph persists from
+    ingest (skip). Otherwise replay index_chunk over the chunks already in the vector
+    store so cross-reference traversal works in fallback mode too. Idempotent."""
+    from ..graph import get_graph
+    from ..logging_utils import get_logger
+    from ..vectorstore import get_store
+
+    log = get_logger("api")
+    try:
+        graph = get_graph()
+        if graph.connected:
+            log.info("neo4j graph connected (%d provisions)", graph.node_count())
+            return
+        store = get_store()
+        if store.count() == 0:
+            # empty store: pure in-memory mode populates the graph in-process during the
+            # background bootstrap ingest above, so no replay is needed.
+            return
+        n = graph.replay(store.iter_chunks())
+        log.info("graph replay (in-memory fallback): %d chunks -> %d provisions",
+                 n, graph.node_count())
+    except Exception as e:  # never crash startup on the graph
+        log.warning("graph replay skipped: %s", e)
+
+
+class Msg(BaseModel):
+    role: str          # "user" | "assistant"
+    content: str
+
+
 class QueryIn(BaseModel):
     query: str
+    # prior turns (oldest first), excluding the current query; used to resolve
+    # follow-ups into a standalone question. Empty for the first turn of a chat.
+    history: list[Msg] = []
 
 
 class FeedbackIn(BaseModel):
@@ -101,12 +138,30 @@ class FeedbackIn(BaseModel):
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "indexed_chunks": get_store().count()}
+    """Per-backend status so it's visible which path is live vs degraded to fallback."""
+    from ..cache import get_cache
+    from ..graph import get_graph
+    from ..rates.db import get_rates_db
+
+    store = get_store()
+    cache = get_cache()
+    return {
+        "status": "ok",
+        "indexed_chunks": store.count(),
+        "graph_provisions": get_graph().node_count(),
+        "backends": {
+            "qdrant": store.backend,                                      # server|embedded|memory
+            "postgres": "connected" if get_rates_db().connected else "memory",
+            "redis": cache.backend,                                       # connected|memory
+            "neo4j": "connected" if get_graph().connected else "memory",
+        },
+        "cache_search": cache.search_backend,                            # redisearch|scan|memory
+    }
 
 
 @app.post("/query", response_model=Answer)
 def query(body: QueryIn) -> Answer:
-    return answer_query(body.query)
+    return answer_query(body.query, [m.model_dump() for m in body.history])
 
 
 @app.post("/query/stream")
@@ -118,9 +173,11 @@ def query_stream(body: QueryIn) -> StreamingResponse:
     """
     import json
 
+    hist = [m.model_dump() for m in body.history]
+
     def _events():
         try:
-            for ev in answer_query_stream(body.query):
+            for ev in answer_query_stream(body.query, hist):
                 yield f"data: {json.dumps(ev)}\n\n"
         except Exception as e:  # pragma: no cover
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
@@ -183,7 +240,10 @@ def section(doc_id: str, chunk_id: str) -> dict:
     secs = doc.get("sections") or []
     sec = next((s for s in secs if chunk_id in s.get("chunk_ids", [])), None)
     if sec is None:
-        sec = secs[0] if secs else {}
+        # Do NOT silently fall back to sections[0]: that surfaced an unrelated
+        # provision (the Rule 31 casino clause) under every cite whose chunk the
+        # old truncated scroll had dropped. A genuine miss is a 404.
+        raise HTTPException(status_code=404, detail="Cited section not found in document.")
     hint = sec.get("section_path") or sec.get("heading") or sec.get("section_number") or ""
     r = render_section(sec.get("text", ""), hint)
     return {

@@ -29,6 +29,21 @@ def _para_num(path: str) -> str:
     return ""
 
 
+_SECNUM = re.compile(r"\b(?:Section|Rule)\s+(\d+[A-Z]?(?:\([0-9A-Za-z]+\))*)", re.I)
+
+
+def _section_from_path(path: str, fallback=None):
+    """Per-chunk section/rule number from the breadcrumb. The doc-level
+    meta.section_number is a whole-PDF artifact (e.g. '73' stamped on every bare-law
+    chunk), so trust the path; fall back to the doc value only when the path names no
+    provision (e.g. a single-topic circular)."""
+    if path:
+        m = _SECNUM.search(path)
+        if m:
+            return m.group(1)
+    return fallback
+
+
 def _norm_lbl(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
@@ -148,7 +163,7 @@ def resolve_citations(answer_text: str, hits: list[RetrievalHit]) -> list[Citati
                 marker=f"[{n}]",
                 label=_cite_label(ch),
                 doc_type=m.document_type.value,
-                section_number=m.section_number,
+                section_number=_section_from_path(ch.parent_section_path, m.section_number),
                 notification_number=m.notification_number,
                 effective_date=str(m.effective_date) if m.effective_date else None,
                 source_url=m.source_url,
@@ -164,7 +179,8 @@ def resolve_citations(answer_text: str, hits: list[RetrievalHit]) -> list[Citati
             cites.append(
                 Citation(
                     marker=f"[{i}]", label=_cite_label(h.chunk), doc_type=m.document_type.value,
-                    section_number=m.section_number, notification_number=m.notification_number,
+                    section_number=_section_from_path(h.chunk.parent_section_path, m.section_number),
+                    notification_number=m.notification_number,
                     effective_date=str(m.effective_date) if m.effective_date else None,
                     source_url=m.source_url,
                     doc_id=h.chunk.doc_id, chunk_id=h.chunk.chunk_id,

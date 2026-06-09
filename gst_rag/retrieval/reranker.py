@@ -10,7 +10,10 @@ from functools import lru_cache
 from typing import Optional
 
 from ..config import get_settings
+from ..logging_utils import get_logger
 from ..schema import RetrievalHit
+
+log = get_logger("reranker")
 
 # A query that names a section/rule ("conditions under section 16", "u/s 17(5)")
 # should rank the *actual* §16 text above chunks that merely cross-reference it
@@ -47,12 +50,24 @@ def _model():
 
     try:
         from sentence_transformers import CrossEncoder  # type: ignore
-
-        device = os.getenv("RERANK_DEVICE", "cpu")
-        maxlen = int(os.getenv("RERANK_MAX_LENGTH", "256"))
-        return CrossEncoder(get_settings().rerank_model, device=device, max_length=maxlen)
-    except Exception:
+    except Exception as e:
+        log.warning("reranker unavailable (sentence-transformers import failed: %s); "
+                    "using fusion order only", e)
         return None
+    model_name = get_settings().rerank_model
+    maxlen = int(os.getenv("RERANK_MAX_LENGTH", "256"))
+    device = os.getenv("RERANK_DEVICE", "cpu")
+    # Try the configured device, then fall back to CPU. A silent None here (the old
+    # behavior) collapses the pipeline to raw fusion order with NO section boost — the
+    # quality cliff that hid behind a bare `except`. On this 5.6GB GPU a second process
+    # (ingest / a parallel query) can exhaust VRAM and CUDA-OOM the load; CPU still works.
+    for dev in [device] + (["cpu"] if device != "cpu" else []):
+        try:
+            return CrossEncoder(model_name, device=dev, max_length=maxlen)
+        except Exception as e:
+            log.warning("reranker load on %s failed (%s)%s", dev, e,
+                        "; retrying on cpu" if dev != "cpu" else "; fusion order only")
+    return None
 
 
 def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) -> list[RetrievalHit]:

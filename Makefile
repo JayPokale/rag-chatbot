@@ -1,4 +1,4 @@
-.PHONY: install install-ml up down init ingest serve test demo web-install web-dev web-build app
+.PHONY: install install-ml up down init ingest serve test eval eval-baseline demo web-install web-dev web-build app
 
 VENV=.venv/bin
 
@@ -24,10 +24,24 @@ ingest:
 	$(VENV)/python scripts/ingest.py
 
 serve:
+	# NO --reload: embedded Qdrant is single-writer; uvicorn's reloader restart-storms
+	# corrupt segments (lost §17(5), 3239<->3302 flip-flop). Use serve-dev only when
+	# NOT touching the index.
+	$(VENV)/uvicorn gst_rag.api.main:app --port 8000
+
+serve-dev:
 	$(VENV)/uvicorn gst_rag.api.main:app --reload --port 8000
 
 test:
 	$(VENV)/pytest
+
+# Offline eval harness. STOP the uvicorn server first (embedded Qdrant is
+# single-writer). Exits non-zero on any metric regression vs tests/eval/baseline.json.
+eval:
+	$(VENV)/python scripts/eval.py
+
+eval-baseline:
+	$(VENV)/python scripts/eval.py --update-baseline
 
 demo:
 	$(VENV)/python scripts/demo_query.py "What is the GST treatment of input tax credit for motor vehicles?"

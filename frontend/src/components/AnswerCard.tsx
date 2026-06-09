@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { ThumbsUp, ThumbsDown, ExternalLink, ShieldCheck, ShieldAlert, GitBranch, Clock, ScrollText } from "lucide-react";
+import { ThumbsUp, ThumbsDown, ShieldCheck, ShieldAlert, GitBranch, Clock } from "lucide-react";
 import type { Answer } from "@/lib/api";
 import { feedbackApi } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import type { DocRequest } from "@/components/DocumentViewer";
+import { Sources } from "@/components/Sources";
 import { cn } from "@/lib/utils";
 
 function splitWarning(text: string): [string, string | null] {
@@ -74,57 +75,7 @@ export function AnswerCard({ answer, onOpenDoc }: { answer: Answer; onOpenDoc: (
       </div>
 
       {/* citations */}
-      {answer.citations?.length > 0 && (
-        <div className="mt-4 flex flex-col gap-2">
-          <h4 className="font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Sources
-          </h4>
-          {answer.citations.map((c, i) => (
-            <div
-              key={i}
-              className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-secondary/40 px-3 py-2 text-sm transition-colors hover:border-[oklch(0.72_0.18_280/40%)]"
-            >
-              <span className="font-mono font-semibold text-brand">{c.marker}</span>
-              <span className="flex min-w-0 flex-1 basis-40 flex-col">
-                <span>{c.label}</span>
-                {(() => {
-                  // Keep only reliable fields: doc_type + date. section_number /
-                  // notification are doc-level artifacts on scanned PDFs and read
-                  // as noise; the clean provision already lives in the label.
-                  const meta = [c.doc_type, c.effective_date].filter(Boolean);
-                  return meta.length ? (
-                    <span className="font-mono text-[10px] text-muted-foreground">
-                      {meta.join(" · ")}
-                    </span>
-                  ) : null;
-                })()}
-              </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {c.doc_id && (
-                  <button
-                    onClick={() => onOpenDoc({ docId: c.doc_id!, focusChunkId: c.chunk_id, label: c.label })}
-                    className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-[oklch(0.72_0.18_280/50%)] hover:text-foreground"
-                    title="View the cited section"
-                  >
-                    <ScrollText className="size-3" /> View section
-                  </button>
-                )}
-                {c.source_url && (
-                  <a
-                    href={c.source_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs text-brand transition-colors hover:bg-accent"
-                    title="Open original source"
-                  >
-                    Source <ExternalLink className="size-3" />
-                  </a>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      <Sources citations={answer.citations ?? []} onOpenDoc={onOpenDoc} />
 
       {/* feedback */}
       <div className="mt-4 flex items-center gap-2">

@@ -204,10 +204,17 @@ class LegalSplitter:
         if not cuts:
             yield from self._window(seg, budget)
             return
-        chapeau = seg[: cuts[0]].strip()
-        # carry the chapeau only if it is a short framing line, not a whole paragraph
-        if not (0 < count_tokens(chapeau) <= max(self.min_piece_tokens, budget // 4)):
-            chapeau = ""
+        lead = seg[: cuts[0]].strip()
+        # A SHORT lead is a framing chapeau, carried onto each clause so a bare
+        # "(b) such tax has been paid" keeps its "only if—" framing. A LONG lead is
+        # substantive text — e.g. the §17(5) opening "input tax credit shall not be
+        # available in respect of the following ... (a) motor vehicles ..." whose
+        # "(a)" the cut regex misses (it is bracketed "14[(a)") — and MUST be emitted
+        # as its own piece(s), never dropped: dropping silently loses provisions.
+        chapeau = lead if (0 < count_tokens(lead) <= max(self.min_piece_tokens, budget // 4)) else ""
+        lead_pieces: list[str] = []
+        if lead and not chapeau:
+            lead_pieces = [lead] if count_tokens(lead) <= budget else list(self._window(lead, budget))
         raw: list[str] = []
         for i, start in enumerate(cuts):
             end = cuts[i + 1] if i + 1 < len(cuts) else len(seg)
@@ -222,6 +229,8 @@ class LegalSplitter:
                 merged[-1] = f"{merged[-1]} {piece}"
             else:
                 merged.append(piece)
+        # emit the substantive lead first (kept in document order), then the clauses
+        yield from lead_pieces
         for piece in merged:
             if chapeau and not piece.startswith(chapeau):
                 unit = f"{chapeau} {piece}"

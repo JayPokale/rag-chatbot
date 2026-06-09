@@ -94,13 +94,21 @@ class _MemoryStore:
     def _passes_filter(self, ch: Chunk, flt: Optional[dict]) -> bool:
         if not flt:
             return True
-        if flt.get("is_active") and not ch.meta.is_active:
-            return False
+        m = ch.meta
         dt = flt.get("doc_types")
-        if dt and ch.meta.document_type.value not in dt:
+        if dt and m.document_type.value not in dt:
             return False
         as_of = flt.get("as_of")
-        if as_of and ch.meta.effective_date and ch.meta.effective_date > as_of:
+        if as_of:
+            # VALID-time window: in force on `as_of`. is_active (a "current law" flag)
+            # is intentionally ignored — a historical as_of must see law that is in
+            # force then even if superseded now.
+            if m.effective_date and m.effective_date > as_of:
+                return False
+            if m.valid_to and m.valid_to < as_of:
+                return False
+            return True
+        if flt.get("is_active") and not m.is_active:
             return False
         return True
 
@@ -142,6 +150,10 @@ class _MemoryStore:
     def seen_hashes(self) -> set[str]:
         return {r["chunk"].content_hash for r in self._rows if r["chunk"].content_hash}
 
+    def iter_chunks(self):
+        for r in self._rows:
+            yield r["chunk"]
+
 
 class VectorStore:
     def __init__(self) -> None:
@@ -149,22 +161,43 @@ class VectorStore:
         self.collection = s.qdrant_collection
         self._client = None
         self._mem = _MemoryStore()
+        self.backend = "memory"   # server | embedded | memory  (reported by /health)
         try:
             from qdrant_client import QdrantClient
-
-            if s.qdrant_path:
-                # Embedded file mode: persists on disk, no Docker. One process at a
-                # time holds the lock, so ingest with the server stopped.
-                self._client = QdrantClient(path=s.qdrant_path)
-                log.info("qdrant embedded @ %s", s.qdrant_path)
-            else:
-                self._client = QdrantClient(url=s.qdrant_url, timeout=5)
-                self._client.get_collections()  # ping
-                log.info("connected qdrant @ %s", s.qdrant_url)
-            self._ensure_collection()
         except Exception as e:
-            self._client = None
-            log.warning("qdrant unavailable, using in-memory store: %s", e)
+            log.warning("qdrant-client missing (%s); in-memory store", e)
+            return
+
+        # Precedence: shared SERVER (no single-writer lock — ingest + API share one
+        # store) when QDRANT_URL is reachable; else EMBEDDED file mode (no Docker,
+        # single writer); else pure in-memory. Server first is what makes a separate
+        # `make ingest` visible to a running API.
+        if s.qdrant_url:
+            try:
+                c = QdrantClient(url=s.qdrant_url, timeout=3)
+                c.get_collections()  # ping — only this round-trips
+                self._client = c
+                self.backend = "server"
+                log.info("connected qdrant server @ %s", s.qdrant_url)
+            except Exception as e:
+                log.warning("qdrant server unreachable (%s); trying embedded", e)
+        if self._client is None and s.qdrant_path:
+            try:
+                self._client = QdrantClient(path=s.qdrant_path)
+                self.backend = "embedded"
+                log.info("qdrant embedded @ %s", s.qdrant_path)
+            except Exception as e:
+                log.warning("qdrant embedded unavailable (%s)", e)
+
+        if self._client is not None:
+            try:
+                self._ensure_collection()
+            except Exception as e:
+                log.warning("qdrant collection ensure failed (%s); in-memory store", e)
+                self._client = None
+                self.backend = "memory"
+        else:
+            log.warning("qdrant unavailable, using in-memory store")
 
     # Server URL mode: collection is set up by scripts/init_db.py. Embedded file
     # mode self-initializes here (create-if-missing, never wipes existing data).
@@ -179,11 +212,20 @@ class VectorStore:
             vectors_config={"dense": qm.VectorParams(size=dim, distance=qm.Distance.COSINE)},
             sparse_vectors_config={"sparse": qm.SparseVectorParams()},
         )
-        for field in ("meta.is_active", "meta.document_type", "meta.effective_date", "content_hash"):
+        for field in ("meta.is_active", "meta.document_type", "content_hash"):
             try:
                 self._client.create_payload_index(
                     self.collection, field_name=field,
                     field_schema=qm.PayloadSchemaType.KEYWORD,
+                )
+            except Exception:
+                pass
+        # datetime so the bitemporal as_of range filter works (see _qfilter)
+        for field in ("meta.effective_date", "meta.valid_to"):
+            try:
+                self._client.create_payload_index(
+                    self.collection, field_name=field,
+                    field_schema=qm.PayloadSchemaType.DATETIME,
                 )
             except Exception:
                 pass
@@ -229,12 +271,28 @@ class VectorStore:
         from qdrant_client import models as qm
 
         must = []
-        if flt.get("is_active"):
-            must.append(qm.FieldCondition(key="meta.is_active", match=qm.MatchValue(value=True)))
         if flt.get("doc_types"):
             must.append(
                 qm.FieldCondition(key="meta.document_type", match=qm.MatchAny(any=flt["doc_types"]))
             )
+        as_of = flt.get("as_of")
+        if as_of:
+            # bitemporal VALID-time window: effective_date <= as_of <= valid_to, where a
+            # missing bound means open-ended (no effective_date = always; no valid_to =
+            # still in force). Needs meta.effective_date/valid_to indexed as DATETIME
+            # (see _ensure_collection) — applies after a reingest. is_active dropped here
+            # on purpose (see _passes_filter).
+            iso = as_of.isoformat() if hasattr(as_of, "isoformat") else str(as_of)
+            must.append(qm.Filter(should=[
+                qm.FieldCondition(key="meta.effective_date", range=qm.DatetimeRange(lte=iso)),
+                qm.IsEmptyCondition(is_empty=qm.PayloadField(key="meta.effective_date")),
+            ]))
+            must.append(qm.Filter(should=[
+                qm.FieldCondition(key="meta.valid_to", range=qm.DatetimeRange(gte=iso)),
+                qm.IsEmptyCondition(is_empty=qm.PayloadField(key="meta.valid_to")),
+            ]))
+        elif flt.get("is_active"):
+            must.append(qm.FieldCondition(key="meta.is_active", match=qm.MatchValue(value=True)))
         return qm.Filter(must=must) if must else None
 
     def _hits_from_qdrant(self, res, source) -> list[RetrievalHit]:
@@ -286,13 +344,22 @@ class VectorStore:
             return self._mem.get_document(doc_id)
         from qdrant_client import models as qm
 
-        res, _ = self._client.scroll(
-            self.collection,
-            scroll_filter=qm.Filter(must=[qm.FieldCondition(key="doc_id", match=qm.MatchValue(value=doc_id))]),
-            limit=1000,
-            with_payload=True,
-            with_vectors=False,
-        )
+        # Paginate: the bare-law statute is a single doc of ~3000 chunks. A one-shot
+        # limit=1000 scroll silently truncated it, so any cited chunk past the first
+        # 1000 was "not found" by /section -> it fell back to sections[0] (which
+        # happened to be Rule 31, the casino clause) and showed up under unrelated
+        # queries. Loop with offset until the doc is exhausted.
+        flt = qm.Filter(must=[qm.FieldCondition(key="doc_id", match=qm.MatchValue(value=doc_id))])
+        res = []
+        offset = None
+        while True:
+            pts, offset = self._client.scroll(
+                self.collection, scroll_filter=flt, limit=1000, offset=offset,
+                with_payload=True, with_vectors=False,
+            )
+            res.extend(pts)
+            if offset is None:
+                break
         chunks = [h.chunk for h in self._hits_from_qdrant(res, "doc")]
         return build_document(chunks)
 
@@ -300,10 +367,7 @@ class VectorStore:
         if self._client is None:
             return self._mem.search_dense(qvec, top_k, flt)
         # qdrant-client >=1.12 removed .search(); use query_points (named vector "dense")
-        res = self._client.query_points(
-            self.collection, query=qvec, using="dense",
-            limit=top_k, query_filter=self._qfilter(flt),
-        ).points
+        res = self._query_points(query=qvec, using="dense", top_k=top_k, flt=flt)
         return self._hits_from_qdrant(res, "dense")
 
     def search_sparse(self, qsparse, top_k, flt=None) -> list[RetrievalHit]:
@@ -311,13 +375,25 @@ class VectorStore:
             return self._mem.search_sparse(qsparse, top_k, flt)
         from qdrant_client import models as qm
 
-        res = self._client.query_points(
-            self.collection,
-            query=qm.SparseVector(indices=list(qsparse.keys()), values=list(qsparse.values())),
-            using="sparse",
-            limit=top_k, query_filter=self._qfilter(flt),
-        ).points
+        sv = qm.SparseVector(indices=list(qsparse.keys()), values=list(qsparse.values()))
+        res = self._query_points(query=sv, using="sparse", top_k=top_k, flt=flt)
         return self._hits_from_qdrant(res, "sparse")
+
+    def _query_points(self, query, using: str, top_k: int, flt):
+        """query_points with the metadata filter, retried UNFILTERED if the filter
+        errors — e.g. a pre-reingest index where effective_date is still KEYWORD so the
+        new datetime as_of range is rejected. Degrades to unfiltered hits, never 500s."""
+        try:
+            return self._client.query_points(
+                self.collection, query=query, using=using,
+                limit=top_k, query_filter=self._qfilter(flt),
+            ).points
+        except Exception as e:
+            log.warning("%s search filter failed (%s); retrying unfiltered "
+                        "(reingest to enable as_of filtering)", using, e)
+            return self._client.query_points(
+                self.collection, query=query, using=using, limit=top_k,
+            ).points
 
     def count(self) -> int:
         if self._client is None:
@@ -346,6 +422,22 @@ class VectorStore:
         except Exception as e:
             log.warning("seen_hashes scan failed: %s", e)
         return out
+
+    def iter_chunks(self):
+        """Yield every stored Chunk (used by the graph replay at API startup)."""
+        if self._client is None:
+            yield from self._mem.iter_chunks()
+            return
+        offset = None
+        while True:
+            pts, offset = self._client.scroll(
+                self.collection, limit=1000, offset=offset,
+                with_payload=True, with_vectors=False,
+            )
+            for h in self._hits_from_qdrant(pts, "replay"):
+                yield h.chunk
+            if offset is None:
+                break
 
     def list_documents(self) -> list[dict]:
         """All documents in the store: [{doc_id, title, chunks}], for management."""

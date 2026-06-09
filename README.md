@@ -115,19 +115,61 @@ make install
 # 3 ─ init stores
 make init
 
-# 4 ─ ingest docs  ⚠️ run with the server STOPPED (embedded Qdrant is single-writer)
+# 4 ─ ingest docs
+#     • Qdrant SERVER up (make up): ingest + API share it — run anytime.
+#     • Embedded fallback (no Docker): single-writer — stop `make serve` first.
 make ingest
 
 # 5 ─ run API + docs
 make serve                 # http://localhost:8000/docs
 
-# 6 ─ one-shot query
+# 6 ─ check which backends are live (server vs in-memory fallback)
+curl -s localhost:8000/health | python -m json.tool
+
+# 7 ─ one-shot query
 .venv/bin/python scripts/demo_query.py "GST treatment of ITC for motor vehicles?"
 ```
 
 > 🔑 Put `GROQ_API_KEY` (and optional `OPENROUTER_API_KEY`) in `.env` — see `.env.example`.
 > Without a key the pipeline still runs with deterministic stubs.
 > Scanned PDFs need Tesseract: `sudo pacman -S tesseract tesseract-data-eng` (or your distro's equivalent).
+
+---
+
+## 🗄️ Datastores (production stack)
+
+Four backends, each chosen for a different job. **Every one degrades to an in-memory /
+embedded fallback** when its server is down — the app never hard-fails on a missing DB;
+`/health` shows which path is live.
+
+| Store | Role | Why this store | Down → fallback |
+|-------|------|----------------|-----------------|
+| **Qdrant** | dense+sparse vectors (bge-m3 hybrid) | ANN over millions of chunks | embedded file mode (`./qdrant_data`) → in-memory |
+| **Postgres** | rate/HSN facts, **bi-temporal** | exact numbers + audit "what did we know on date Y" (valid-time × transaction-time) | in-memory seed (`data/rates_seed.json`) |
+| **Neo4j** | cross-reference graph (`Provision-[:REFERS_TO]->Provision`) | multi-hop "how does §16 interact with Rule 42" traversal | in-memory adjacency, **replayed from Qdrant at API startup** |
+| **Redis** | semantic answer cache | repeat-query latency; RediSearch HNSW vector index (linear-scan fallback) | in-memory list |
+
+**Startup order**
+
+```bash
+make up            # 1. start all four containers (needs Docker running)
+make init          # 2. create collections / schema / indexes (idempotent)
+make ingest        # 3. load corpus (shared Qdrant server = ingest while API runs)
+make serve         # 4. API
+curl localhost:8000/health   # 5. verify: {"backends":{"qdrant":"server","postgres":"connected",...}}
+```
+
+Containers are independent — bring up any subset; the rest stay on fallback. After
+`make up`, re-ingest once: the Qdrant **server** starts empty (the embedded `./qdrant_data`
+is not copied into the container volume).
+
+**Cross-process graph note:** `index_chunk` builds the graph in the *ingest* process. With
+Neo4j up it persists and the API reads it directly. With Neo4j down, the API replays the
+graph from the vectors at startup (`_bootstrap_graph`) so multi-hop still works.
+
+`/health` reports `{qdrant: server|embedded|memory, postgres: connected|memory,
+redis: connected|memory, neo4j: connected|memory}`, plus `graph_provisions` and
+`cache_search: redisearch|scan|memory`.
 
 ---
 

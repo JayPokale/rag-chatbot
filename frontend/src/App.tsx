@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Menu, PanelLeftClose, CircleDot, CircleOff, Plus } from "lucide-react";
 import { streamQuery, healthApi } from "@/lib/api";
-import { useChats } from "@/lib/chats";
+import { useChats, toHistory } from "@/lib/chats";
 import { Sidebar } from "@/components/Sidebar";
 import { Home } from "@/components/Home";
 import { AnswerCard } from "@/components/AnswerCard";
@@ -31,6 +31,8 @@ export default function App() {
     const q = query.trim();
     if (!q || busy || !active) return;
     const id = active.id;
+    // snapshot prior turns BEFORE appending this exchange — that's the context
+    const history = toHistory(active.turns);
     addTurn(id, { kind: "user", text: q });
     addTurn(id, { kind: "draft", text: "" }); // placeholder we stream into
     setBusy(true);
@@ -38,7 +40,7 @@ export default function App() {
     let route: string | undefined;
     let confidence: number | undefined;
     try {
-      await streamQuery(q, {
+      await streamQuery(q, history, {
         onMeta: (m) => {
           route = m.route;
           confidence = m.confidence;

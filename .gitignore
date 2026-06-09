@@ -30,3 +30,7 @@ data/.section_cache.json
 .claude/
 *.log
 .DS_Store
+
+# eval harness outputs (reports + judge cache); baseline.json IS committed
+eval-out/
+data/.hyde_cache.json

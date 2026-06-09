@@ -1,0 +1,248 @@
+# Golden eval set for the GST RAG pipeline.
+#
+# GROUNDING: every `answer` item's facts were verified to exist in data/raw (the
+# uploaded PDFs) before being added — see scripts/eval.py header. No hardcoded GST
+# facts: the harness only checks that the pipeline surfaces what the corpus contains.
+#
+# Per item:
+#   id                 stable key
+#   question           the user query
+#   expected_route     provision | procedural | rate | multi_hop  (route_accuracy)
+#   expected_behavior  answer | abstain
+#   must_cite          substrings that MUST appear in the produced citations
+#                      (label / section_number / section_path / notification). ALL required.
+#   hit_match          substring(s) locating the gold chunk among retrieved candidates
+#                      (retrieval_hit@k). ANY match counts. Defaults to must_cite.
+#   key_facts          substrings a faithful answer should contain (answer_fact_recall;
+#                      reported, not hard-gated — model phrasing varies).
+#   note               why it's here / what gap it exercises
+#
+# Routing notes: `multi_hop` items that currently route to `provision` are the Gap-3
+# defect (cross-provision queries never reach the graph) — they are EXPECTED to fail
+# route_accuracy at baseline and pass after Gap 3.
+
+items:
+  # ---------- provision (interpretation) ----------
+  - id: itc-16-conditions
+    question: "What conditions must be satisfied to claim input tax credit?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 16"]
+    hit_match: ["entitled to the credit of input tax", "possession of a tax invoice"]
+    key_facts: ["tax invoice", "received the goods"]
+    note: core ITC eligibility (§16)
+
+  - id: itc-17-5-motor-vehicles
+    question: "What is the GST treatment of input tax credit for motor vehicles?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 17"]
+    hit_match: ["motor vehicles for transportation of persons", "approved seating capacity"]
+    key_facts: ["motor vehicle", "thirteen"]
+    note: >
+      THE regression sentinel. §17(5)(a) blocked credit. Silently abstained at 31%
+      before the chunker lead-drop fix; this item must catch any recurrence.
+
+  - id: blocked-17-food-club
+    question: "Is input tax credit available on food and beverages and on club membership?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 17"]
+    hit_match: ["food and beverages", "membership of a club"]
+    key_facts: ["food and beverages"]
+    note: other §17(5) blocked credits (present in index pre-fix too)
+
+  - id: rule-86A-block-ledger
+    question: "Under what circumstances can the electronic credit ledger be blocked under Rule 86A?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Rule 86A"]
+    hit_match: ["conditions of use of amount available in electronic credit ledger", "reason to believe"]
+    key_facts: ["electronic credit ledger", "reason to believe"]
+    note: Rule 86A — bare law + Guidelines doc both present
+
+  - id: rule-86B-99pct
+    question: "What is the ninety-nine per cent restriction under Rule 86B on the credit ledger?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Rule 86B"]
+    hit_match: ["ninety-nine per cent", "restrictions on use of amount available in electronic credit ledger"]
+    key_facts: ["electronic credit ledger"]
+    note: Rule 86B output-tax 1%-cash rule
+
+  - id: interest-50
+    question: "Is a taxpayer liable to pay interest on delayed payment of tax under section 50?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 50"]
+    # NB: "liable to pay interest" was a BAD gold — it occurs in §60(4) (provisional
+    # assessment), not §50, so it falsely scored a MISS. §50 is in fact retrieved at
+    # rerank #2/#4. Corrected to the §50-specific heading phrase (rerank #1).
+    hit_match: ["interest on delayed payment of tax"]
+    key_facts: ["interest"]
+    note: §50 interest on delayed payment
+
+  - id: demand-73-nonfraud
+    question: "Under which section is unpaid or short-paid tax determined in non-fraud cases?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 73"]
+    hit_match: ["determination of tax not paid", "tax has not been paid or short paid"]
+    key_facts: ["73"]
+    note: §73 demands (no fraud)
+
+  - id: demand-74-fraud
+    question: "How is tax demanded in cases involving fraud or wilful misstatement?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 74"]
+    hit_match: ["fraud or any wilful misstatement", "suppression of facts to evade tax"]
+    key_facts: ["fraud"]
+    note: §74 demands (fraud)
+
+  - id: prov-attach-83
+    question: "When can property be provisionally attached to protect revenue?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 83"]
+    hit_match: ["provisional attachment to protect revenue", "provisionally attach"]
+    key_facts: ["attach"]
+    note: §83 provisional attachment (bare law + Guidelines)
+
+  - id: recovery-79
+    question: "What are the guidelines for recovery of tax under section 79?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 79"]
+    hit_match: ["recovery of tax", "section 79"]
+    key_facts: ["recovery"]
+    note: §79 recovery (bare law + Guidelines for recovery/75(12))
+
+  - id: reg-22-threshold
+    question: "What aggregate turnover threshold makes a supplier liable under section 22?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 22"]
+    hit_match: ["aggregate turnover in a financial year exceeds", "liable to be registered"]
+    key_facts: ["aggregate turnover"]
+    note: §22 registration threshold (avoids the word 'register' so it stays provision-routed)
+
+  - id: rule-42-reversal
+    question: "How is common input tax credit apportioned and reversed under Rule 42?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Rule 42"]
+    hit_match: ["manner of determination of input tax credit", "reversal of input tax credit"]
+    key_facts: ["input tax credit"]
+    note: Rule 42 apportionment/reversal
+
+  - id: cwf-rule-97
+    question: "What is the Consumer Welfare Fund referred to in rule 97?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Rule 97"]
+    hit_match: ["consumer welfare fund"]
+    key_facts: ["consumer welfare fund"]
+    note: Rule 97 CWF (bare law + Guidelines)
+
+  - id: invoice-31
+    question: "When must a registered person issue a tax invoice for the supply of goods?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 31"]
+    hit_match: ["shall issue a tax invoice", "a registered person supplying taxable goods shall"]
+    key_facts: ["tax invoice"]
+    note: §31 invoice timing
+
+  - id: grievance-redressal
+    question: "How does the GST Grievance Redressal Committee address taxpayer grievances?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Grievance Redressal"]
+    hit_match: ["grievance redressal committee"]
+    key_facts: ["grievance"]
+    note: circular-only topic (no bare-law section) — tests non-statute retrieval
+
+  # ---------- procedural (how-to / filing) ----------
+  - id: eway-138-generate
+    question: "How to generate an e-way bill before movement of goods?"
+    expected_route: procedural
+    expected_behavior: answer
+    must_cite: ["Rule 138"]
+    hit_match: ["e-way bill", "information to be furnished prior to commencement of movement"]
+    key_facts: ["e-way bill"]
+    note: Rule 138 e-way bill (procedural cue 'how to')
+
+  - id: drc03-payment
+    question: "How to make a payment through Form GST DRC-03?"
+    expected_route: procedural
+    expected_behavior: answer
+    must_cite: ["DRC-03"]
+    hit_match: ["drc-03", "form gst drc-03"]
+    key_facts: ["drc-03"]
+    note: DRC-03 procedure (Instruction doc)
+
+  # ---------- multi_hop (cross-provision) — Gap 3 ----------
+  - id: mh-16-17-when
+    question: "When can input tax credit be claimed under section 16 and when is it blocked under section 17?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 16", "Section 17"]
+    hit_match: ["entitled to the credit of input tax"]
+    key_facts: ["section 16", "section 17"]
+    note: already routes multi_hop today (has 'when' + sections) — positive control
+
+  - id: mh-16-17-42-interact
+    question: "How do the conditions in section 16 interact with the blocked credits in section 17 and the reversal under Rule 42?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 16", "Section 17"]
+    hit_match: ["entitled to the credit of input tax"]
+    key_facts: ["section 16", "section 17"]
+    note: GAP 3 — 3 provisions but no if/when cue, currently mis-routes to provision
+
+  - id: mh-86A-86B-difference
+    question: "What is the difference between the Rule 86A and Rule 86B restrictions on the electronic credit ledger?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Rule 86A", "Rule 86B"]
+    hit_match: ["conditions of use of amount available in electronic credit ledger"]
+    key_facts: ["86A", "86B"]
+    note: GAP 3 — 2 rules, currently mis-routes to provision
+
+  # ---------- rate (structured SQL) ----------
+  - id: rate-restaurant
+    question: "What is the GST rate on restaurant food services?"
+    expected_route: rate
+    expected_behavior: answer
+    must_cite: ["9963"]
+    hit_match: ["9963"]
+    key_facts: ["5"]
+    note: >
+      rate route → SQL on the bootstrap rates seed (HSN 9963 restaurant 5%). Rate
+      facts come from data/rates_seed.json, not data/raw PDFs — flagged accordingly.
+
+  # ---------- out-of-corpus (MUST abstain — hallucination guard) ----------
+  - id: ooc-income-tax-80c
+    question: "What is the deduction limit under section 80C of the Income Tax Act?"
+    expected_route: provision
+    expected_behavior: abstain
+    must_cite: []
+    key_facts: []
+    note: income-tax, not GST — must abstain, not invent
+
+  - id: ooc-crypto-rate
+    question: "What is the GST rate on cryptocurrency trading?"
+    expected_route: rate
+    expected_behavior: abstain
+    must_cite: []
+    key_facts: []
+    note: no such rate in seed/corpus — rate route must return empty → abstain
+
+  - id: ooc-customs-gold
+    question: "What is the customs duty on imported gold jewellery?"
+    expected_route: provision
+    expected_behavior: abstain
+    must_cite: []
+    key_facts: []
+    note: customs duty, outside the GST corpus — must abstain
