@@ -5,24 +5,26 @@
 # facts: the harness only checks that the pipeline surfaces what the corpus contains.
 #
 # Per item:
-#   id                 stable key
-#   question           the user query
-#   expected_route     provision | procedural | rate | multi_hop  (route_accuracy)
-#   expected_behavior  answer | abstain
-#   must_cite          substrings that MUST appear in the produced citations
-#                      (label / section_number / section_path / notification). ALL required.
-#   hit_match          substring(s) locating the gold chunk among retrieved candidates
-#                      (retrieval_hit@k). ANY match counts. Defaults to must_cite.
-#   key_facts          substrings a faithful answer should contain (answer_fact_recall;
-#                      reported, not hard-gated — model phrasing varies).
-#   note               why it's here / what gap it exercises
+#   id                   stable key
+#   question             the user query
+#   expected_route       provision | procedural | rate | multi_hop  (route_accuracy)
+#   expected_behavior    answer | abstain
+#   must_cite            substrings that MUST appear in the produced citations
+#                        (label / section_number / section_path / notification). ALL required.
+#   hit_match            substring(s) locating the gold chunk among retrieved candidates
+#                        (retrieval_hit@k). ANY match counts. Defaults to must_cite.
+#   key_facts            substrings a faithful answer should contain (answer_fact_recall;
+#                        reported, not hard-gated — model phrasing varies).
+#   note                 why it's here / what gap it exercises
+#   expected_provisions  (optional) provision tokens for recall@k: ["16", "17(5)", "Rule 42"]
+#   difficulty           easy | medium | hard
 #
 # Routing notes: `multi_hop` items that currently route to `provision` are the Gap-3
 # defect (cross-provision queries never reach the graph) — they are EXPECTED to fail
 # route_accuracy at baseline and pass after Gap 3.
 
 items:
-  # ---------- provision (interpretation) ----------
+  # ==================== ITC ====================
   - id: itc-16-conditions
     question: "What conditions must be satisfied to claim input tax credit?"
     expected_route: provision
@@ -30,6 +32,8 @@ items:
     must_cite: ["Section 16"]
     hit_match: ["entitled to the credit of input tax", "possession of a tax invoice"]
     key_facts: ["tax invoice", "received the goods"]
+    expected_provisions: ["16"]
+    difficulty: easy
     note: core ITC eligibility (§16)
 
   - id: itc-17-5-motor-vehicles
@@ -39,6 +43,8 @@ items:
     must_cite: ["Section 17"]
     hit_match: ["motor vehicles for transportation of persons", "approved seating capacity"]
     key_facts: ["motor vehicle", "thirteen"]
+    expected_provisions: ["17(5)"]
+    difficulty: easy
     note: >
       THE regression sentinel. §17(5)(a) blocked credit. Silently abstained at 31%
       before the chunker lead-drop fix; this item must catch any recurrence.
@@ -50,8 +56,257 @@ items:
     must_cite: ["Section 17"]
     hit_match: ["food and beverages", "membership of a club"]
     key_facts: ["food and beverages"]
-    note: other §17(5) blocked credits (present in index pre-fix too)
+    expected_provisions: ["17(5)"]
+    difficulty: easy
+    note: other §17(5) blocked credits
 
+  - id: itc-16-2-conditions
+    question: "What are the four conditions under section 16(2) of CGST Act for taking input tax credit?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 16"]
+    hit_match: ["possession of a tax invoice", "received the goods or services"]
+    key_facts: ["tax invoice", "return has been furnished"]
+    expected_provisions: ["16(2)"]
+    difficulty: medium
+    note: §16(2) specific four-condition ITC eligibility
+
+  - id: itc-16-4-time-limit
+    question: "What is the time limit for availing input tax credit under section 16(4)?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 16"]
+    hit_match: ["shall not be entitled to take input tax credit", "thirtieth day of november"]
+    key_facts: ["november", "annual return"]
+    expected_provisions: ["16(4)"]
+    difficulty: medium
+    note: §16(4) time limit for ITC
+
+  - id: itc-18-change-constitution
+    question: "When is a registered person entitled to take ITC on change in constitution under section 18?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 18"]
+    hit_match: ["change in constitution", "entitled to take credit"]
+    key_facts: ["change in constitution"]
+    expected_provisions: ["18"]
+    difficulty: medium
+    note: §18 ITC on change in constitution / new registration
+
+  - id: itc-blocked-works-contract
+    question: "Is input tax credit available on works contract services used for construction?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 17"]
+    hit_match: ["works contract services", "construction of an immovable property"]
+    key_facts: ["works contract", "immovable property"]
+    expected_provisions: ["17(5)"]
+    difficulty: easy
+    note: §17(5)(c) works contract blocked credit
+
+  - id: itc-blocked-personal-use
+    question: "Is input tax credit available on goods or services used for personal consumption?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 17"]
+    hit_match: ["personal use", "goods or services or both used for personal consumption"]
+    key_facts: ["personal consumption"]
+    expected_provisions: ["17(5)"]
+    difficulty: easy
+    note: §17(5)(g) personal consumption blocked credit
+
+  - id: itc-isd-distribution
+    question: "How does an Input Service Distributor distribute input tax credit?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 20"]
+    hit_match: ["input service distributor", "distribute the credit"]
+    key_facts: ["input service distributor", "distribute"]
+    expected_provisions: ["20"]
+    difficulty: medium
+    note: §20 ISD credit distribution
+
+  # ==================== RCM ====================
+  - id: rcm-9-3-specified-services
+    question: "Which services attract reverse charge mechanism under section 9(3)?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 9"]
+    hit_match: ["reverse charge", "notified by the government"]
+    key_facts: ["reverse charge", "notified"]
+    expected_provisions: ["9(3)"]
+    difficulty: easy
+    note: §9(3) RCM on notified supplies
+
+  - id: rcm-9-4-unregistered
+    question: "Does reverse charge apply when a registered person buys from an unregistered supplier?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 9"]
+    hit_match: ["unregistered persons", "government shall notify"]
+    key_facts: ["unregistered", "reverse charge"]
+    expected_provisions: ["9(4)"]
+    difficulty: medium
+    note: §9(4) RCM on purchases from unregistered
+
+  - id: rcm-gta-services
+    question: "Is goods transport agency service subject to reverse charge in GST?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 9"]
+    hit_match: ["reverse charge", "goods transport"]
+    key_facts: ["goods transport", "reverse charge"]
+    expected_provisions: ["9(3)"]
+    difficulty: easy
+    note: RCM on GTA services
+
+  # ==================== Registration ====================
+  - id: reg-22-threshold
+    question: "What aggregate turnover threshold makes a supplier liable under section 22?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 22"]
+    hit_match: ["aggregate turnover in a financial year exceeds", "liable to be registered"]
+    key_facts: ["aggregate turnover"]
+    expected_provisions: ["22"]
+    difficulty: easy
+    note: §22 registration threshold
+
+  - id: reg-24-compulsory
+    question: "Who must compulsorily obtain GST registration under section 24?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 24"]
+    hit_match: ["persons who are required to be registered", "inter-state taxable supply"]
+    key_facts: ["inter-state", "compulsory"]
+    expected_provisions: ["24"]
+    difficulty: easy
+    note: §24 compulsory registration categories
+
+  - id: reg-25-procedure
+    question: "What is the procedure for obtaining GST registration under section 25?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 25"]
+    hit_match: ["application for registration", "registration in the state"]
+    key_facts: ["application", "registration"]
+    expected_provisions: ["25"]
+    difficulty: easy
+    note: §25 registration procedure
+
+  - id: reg-29-cancellation
+    question: "On what grounds can GST registration be cancelled under section 29?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 29"]
+    hit_match: ["cancellation of registration", "contravention of any provisions"]
+    key_facts: ["cancellation", "registration"]
+    expected_provisions: ["29"]
+    difficulty: medium
+    note: §29 cancellation of registration
+
+  - id: reg-30-revocation
+    question: "How can a taxpayer apply for revocation of cancellation of GST registration?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 30"]
+    hit_match: ["revocation of cancellation", "apply to the proper officer"]
+    key_facts: ["revocation", "cancellation"]
+    expected_provisions: ["30"]
+    difficulty: medium
+    note: §30 revocation of cancellation
+
+  # ==================== Returns ====================
+  - id: returns-37-outward
+    question: "What details must be furnished in the statement of outward supplies under section 37?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 37"]
+    hit_match: ["outward supplies", "shall furnish electronically"]
+    key_facts: ["outward supplies", "electronic"]
+    expected_provisions: ["37"]
+    difficulty: easy
+    note: §37 GSTR-1 outward supplies return
+
+  - id: returns-39-monthly
+    question: "When should a registered person file the monthly GST return under section 39?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 39"]
+    hit_match: ["shall furnish a return", "electronically of inward and outward supplies"]
+    key_facts: ["return", "inward and outward supplies"]
+    expected_provisions: ["39"]
+    difficulty: easy
+    note: §39 monthly return (GSTR-3B equivalent)
+
+  - id: returns-44-annual
+    question: "What is the requirement for filing the annual return under section 44?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 44"]
+    hit_match: ["annual return", "shall furnish an annual return"]
+    key_facts: ["annual return"]
+    expected_provisions: ["44"]
+    difficulty: easy
+    note: §44 annual return
+
+  - id: returns-late-fee
+    question: "What is the late fee for not filing GST return under section 47?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 47"]
+    hit_match: ["late fee", "shall pay a late fee"]
+    key_facts: ["late fee"]
+    expected_provisions: ["47"]
+    difficulty: medium
+    note: §47 late fee for delayed returns
+
+  # ==================== Refunds ====================
+  - id: refund-54-claim
+    question: "How can a registered person claim a refund of GST under section 54?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 54"]
+    hit_match: ["application for refund", "refund of any tax"]
+    key_facts: ["refund", "application"]
+    expected_provisions: ["54"]
+    difficulty: easy
+    note: §54 refund application
+
+  - id: refund-54-time-limit
+    question: "What is the time limit for applying for a GST refund?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 54"]
+    hit_match: ["two years from the relevant date", "time limit for claiming refund"]
+    key_facts: ["two years"]
+    expected_provisions: ["54"]
+    difficulty: easy
+    note: §54 refund time limit
+
+  - id: refund-zero-rated
+    question: "Is there a specific provision for refund on zero-rated supplies under section 54?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 54"]
+    hit_match: ["zero-rated supply", "refund of tax paid"]
+    key_facts: ["zero-rated"]
+    expected_provisions: ["54"]
+    difficulty: medium
+    note: §54 refund on zero-rated supplies
+
+  - id: refund-56-interest
+    question: "Is interest payable if a GST refund is delayed beyond the prescribed period?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 56"]
+    hit_match: ["interest on delayed refunds", "interest at the rate"]
+    key_facts: ["interest", "refund"]
+    expected_provisions: ["56"]
+    difficulty: medium
+    note: §56 interest on delayed refunds
+
+  # ==================== Penalty and Interest ====================
   - id: rule-86A-block-ledger
     question: "Under what circumstances can the electronic credit ledger be blocked under Rule 86A?"
     expected_route: provision
@@ -59,6 +314,8 @@ items:
     must_cite: ["Rule 86A"]
     hit_match: ["conditions of use of amount available in electronic credit ledger", "reason to believe"]
     key_facts: ["electronic credit ledger", "reason to believe"]
+    expected_provisions: ["Rule 86A"]
+    difficulty: medium
     note: Rule 86A — bare law + Guidelines doc both present
 
   - id: rule-86B-99pct
@@ -68,6 +325,8 @@ items:
     must_cite: ["Rule 86B"]
     hit_match: ["ninety-nine per cent", "restrictions on use of amount available in electronic credit ledger"]
     key_facts: ["electronic credit ledger"]
+    expected_provisions: ["Rule 86B"]
+    difficulty: medium
     note: Rule 86B output-tax 1%-cash rule
 
   - id: interest-50
@@ -75,11 +334,10 @@ items:
     expected_route: provision
     expected_behavior: answer
     must_cite: ["Section 50"]
-    # NB: "liable to pay interest" was a BAD gold — it occurs in §60(4) (provisional
-    # assessment), not §50, so it falsely scored a MISS. §50 is in fact retrieved at
-    # rerank #2/#4. Corrected to the §50-specific heading phrase (rerank #1).
     hit_match: ["interest on delayed payment of tax"]
     key_facts: ["interest"]
+    expected_provisions: ["50"]
+    difficulty: easy
     note: §50 interest on delayed payment
 
   - id: demand-73-nonfraud
@@ -89,6 +347,8 @@ items:
     must_cite: ["Section 73"]
     hit_match: ["determination of tax not paid", "tax has not been paid or short paid"]
     key_facts: ["73"]
+    expected_provisions: ["73"]
+    difficulty: easy
     note: §73 demands (no fraud)
 
   - id: demand-74-fraud
@@ -98,7 +358,31 @@ items:
     must_cite: ["Section 74"]
     hit_match: ["fraud or any wilful misstatement", "suppression of facts to evade tax"]
     key_facts: ["fraud"]
+    expected_provisions: ["74"]
+    difficulty: medium
     note: §74 demands (fraud)
+
+  - id: penalty-122-offences
+    question: "What offences attract penalties under section 122 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 122"]
+    hit_match: ["penalty", "taxable person"]
+    key_facts: ["penalty"]
+    expected_provisions: ["122"]
+    difficulty: medium
+    note: §122 penalty provisions
+
+  - id: interest-50-reduced
+    question: "Is there a reduced interest rate on tax paid voluntarily through GSTR-3B?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 50"]
+    hit_match: ["interest", "reduced rate"]
+    key_facts: ["interest", "reduced"]
+    expected_provisions: ["50(3)"]
+    difficulty: hard
+    note: §50(3) reduced 9% interest on self-assessed tax
 
   - id: prov-attach-83
     question: "When can property be provisionally attached to protect revenue?"
@@ -107,6 +391,8 @@ items:
     must_cite: ["Section 83"]
     hit_match: ["provisional attachment to protect revenue", "provisionally attach"]
     key_facts: ["attach"]
+    expected_provisions: ["83"]
+    difficulty: medium
     note: §83 provisional attachment (bare law + Guidelines)
 
   - id: recovery-79
@@ -116,16 +402,348 @@ items:
     must_cite: ["Section 79"]
     hit_match: ["recovery of tax", "section 79"]
     key_facts: ["recovery"]
-    note: §79 recovery (bare law + Guidelines for recovery/75(12))
+    expected_provisions: ["79"]
+    difficulty: medium
+    note: §79 recovery (bare law + Guidelines)
 
-  - id: reg-22-threshold
-    question: "What aggregate turnover threshold makes a supplier liable under section 22?"
+  # ==================== E-way Bill ====================
+  - id: eway-138-generate
+    question: "How to generate an e-way bill before movement of goods?"
+    expected_route: procedural
+    expected_behavior: answer
+    must_cite: ["Rule 138"]
+    hit_match: ["e-way bill", "information to be furnished prior to commencement of movement"]
+    key_facts: ["e-way bill"]
+    expected_provisions: ["Rule 138"]
+    difficulty: easy
+    note: Rule 138 e-way bill (procedural cue 'how to')
+
+  - id: eway-threshold
+    question: "What is the consignment value threshold for generating an e-way bill under Rule 138?"
     expected_route: provision
     expected_behavior: answer
-    must_cite: ["Section 22"]
-    hit_match: ["aggregate turnover in a financial year exceeds", "liable to be registered"]
-    key_facts: ["aggregate turnover"]
-    note: §22 registration threshold (avoids the word 'register' so it stays provision-routed)
+    must_cite: ["Rule 138"]
+    hit_match: ["e-way bill", "consignment value exceeds"]
+    key_facts: ["consignment value"]
+    expected_provisions: ["Rule 138"]
+    difficulty: easy
+    note: Rule 138 e-way threshold
+
+  - id: eway-validity
+    question: "What is the validity of an e-way bill after generation?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Rule 138"]
+    hit_match: ["validity period", "e-way bill"]
+    key_facts: ["validity"]
+    expected_provisions: ["Rule 138C"]
+    difficulty: medium
+    note: Rule 138C e-way validity
+
+  - id: eway-exemptions
+    question: "Which goods are exempt from the e-way bill requirement?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Rule 138"]
+    hit_match: ["exemption from", "e-way bill"]
+    key_facts: ["exempt", "e-way"]
+    expected_provisions: ["Rule 138"]
+    difficulty: medium
+    note: Rule 138 e-way bill exemptions
+
+  # ==================== Place of Supply ====================
+  - id: pos-10-goods
+    question: "What is the place of supply for goods under section 10 of IGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 10"]
+    hit_match: ["place of supply of goods", "location of the goods"]
+    key_facts: ["place of supply", "goods"]
+    expected_provisions: ["10"]
+    difficulty: easy
+    note: §10 IGST place of supply for goods
+
+  - id: pos-12-b2b-services
+    question: "What is the place of supply for services rendered to a registered business?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 12"]
+    hit_match: ["place of supply of services", "location of the recipient"]
+    key_facts: ["place of supply", "recipient"]
+    expected_provisions: ["12"]
+    difficulty: medium
+    note: §12 IGST place of supply for services (B2B)
+
+  - id: pos-13-cross-border
+    question: "What is the place of supply for services supplied to an unregistered overseas recipient?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 13"]
+    hit_match: ["place of supply of services", "outside India"]
+    key_facts: ["outside India", "place of supply"]
+    expected_provisions: ["13"]
+    difficulty: hard
+    note: §13 IGST place of supply for export services
+
+  # ==================== Valuation ====================
+  - id: valuation-15-transaction
+    question: "How is the value of supply determined for GST under section 15?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 15"]
+    hit_match: ["transaction value", "value of a supply of goods or services"]
+    key_facts: ["transaction value"]
+    expected_provisions: ["15"]
+    difficulty: easy
+    note: §15 value of supply (transaction value)
+
+  - id: valuation-15-inclusions
+    question: "What amounts are included in the value of supply under section 15(2)?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 15"]
+    hit_match: ["shall be included", "incidental expenses", "any amount charged"]
+    key_facts: ["incidental expenses", "subsidies"]
+    expected_provisions: ["15(2)"]
+    difficulty: medium
+    note: §15(2) inclusions in transaction value
+
+  - id: valuation-related-party
+    question: "How is value determined for supplies between related parties or distinct persons?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 15"]
+    hit_match: ["related parties", "value of supply shall be determined"]
+    key_facts: ["related parties", "open market value"]
+    expected_provisions: ["15(4)"]
+    difficulty: hard
+    note: §15(4) valuation for related party supplies
+
+  # ==================== Composition Scheme ====================
+  - id: composition-10-eligibility
+    question: "Who is eligible for the composition scheme under section 10 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 10"]
+    hit_match: ["composition levy", "aggregate turnover in the preceding financial year"]
+    key_facts: ["composition", "turnover"]
+    expected_provisions: ["10"]
+    difficulty: easy
+    note: §10 CGST composition levy eligibility
+
+  - id: composition-10-restrictions
+    question: "What are the restrictions on a supplier opting for the composition scheme?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 10"]
+    hit_match: ["not eligible to opt", "composition levy"]
+    key_facts: ["not eligible", "composition"]
+    expected_provisions: ["10"]
+    difficulty: medium
+    note: §10(2) composition restrictions (not for inter-state, not for manufacturer, etc.)
+
+  - id: composition-rate
+    question: "What is the GST rate applicable to a composition dealer?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 10"]
+    hit_match: ["per cent. of the turnover in state", "composition levy"]
+    key_facts: ["rate", "composition"]
+    expected_provisions: ["10"]
+    difficulty: easy
+    note: §10(1) composition rate
+
+  # ==================== Definitions ====================
+  - id: def-2-goods
+    question: "What is the definition of goods under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["goods", "every kind of movable property"]
+    key_facts: ["movable property"]
+    expected_provisions: ["2(52)"]
+    difficulty: easy
+    note: §2(52) definition of goods
+
+  - id: def-2-services
+    question: "How are services defined under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["services", "anything other than goods"]
+    key_facts: ["anything other than goods"]
+    expected_provisions: ["2(102)"]
+    difficulty: easy
+    note: §2(102) definition of services
+
+  - id: def-2-taxable-supply
+    question: "What is the definition of taxable supply under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["taxable supply", "supply of goods or services"]
+    key_facts: ["taxable supply"]
+    expected_provisions: ["2(108)"]
+    difficulty: easy
+    note: §2(108) definition of taxable supply
+
+  - id: def-2-exempt-supply
+    question: "What does exempt supply mean under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["exempt supply", "nil rate of tax"]
+    key_facts: ["nil rate", "exempt"]
+    expected_provisions: ["2(47)"]
+    difficulty: easy
+    note: §2(47) definition of exempt supply
+
+  - id: def-2-aggregate-turnover
+    question: "How is aggregate turnover defined for GST threshold purposes?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["aggregate turnover", "all taxable supplies"]
+    key_facts: ["aggregate turnover", "all India basis"]
+    expected_provisions: ["2(6)"]
+    difficulty: easy
+    note: §2(6) definition of aggregate turnover
+
+  - id: def-2-works-contract
+    question: "What is the definition of works contract under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["works contract", "construction, fabrication, completion"]
+    key_facts: ["works contract", "immovable property"]
+    expected_provisions: ["2(119)"]
+    difficulty: easy
+    note: §2(119) definition of works contract
+
+  - id: def-2-principal-supply
+    question: "What is the meaning of principal supply in GST?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["principal supply", "predominant element"]
+    key_facts: ["principal supply", "predominant"]
+    expected_provisions: ["2(90)"]
+    difficulty: medium
+    note: §2(90) definition of principal supply
+
+  - id: def-2-continuous-supply
+    question: "What is a continuous supply of services under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["continuous supply of services", "successive statements"]
+    key_facts: ["continuous supply", "periodic"]
+    expected_provisions: ["2(33)"]
+    difficulty: medium
+    note: §2(33) definition of continuous supply of services
+
+  # ==================== Invoice / Supply ====================
+  - id: invoice-31
+    question: "When must a registered person issue a tax invoice for the supply of goods?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 31"]
+    hit_match: ["shall issue a tax invoice", "a registered person supplying taxable goods shall"]
+    key_facts: ["tax invoice"]
+    expected_provisions: ["31"]
+    difficulty: easy
+    note: §31 invoice timing
+
+  - id: supply-7-scope
+    question: "What is included in the scope of supply under section 7 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 7"]
+    hit_match: ["supply includes", "all forms of supply of goods or services"]
+    key_facts: ["supply includes", "sale, transfer, barter"]
+    expected_provisions: ["7"]
+    difficulty: easy
+    note: §7 scope of supply
+
+  - id: time-of-supply-goods-12
+    question: "When does the liability to pay GST arise for goods under section 12?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 12"]
+    hit_match: ["time of supply", "liability to pay tax on goods"]
+    key_facts: ["time of supply", "goods"]
+    expected_provisions: ["12"]
+    difficulty: medium
+    note: §12 CGST time of supply for goods
+
+  - id: time-of-supply-services-13
+    question: "When does the time of supply for services arise under section 13?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 13"]
+    hit_match: ["time of supply of services", "date of provision of service"]
+    key_facts: ["time of supply", "services"]
+    expected_provisions: ["13"]
+    difficulty: medium
+    note: §13 CGST time of supply for services
+
+  # ==================== Input Service Distributor ====================
+  - id: isd-input-service
+    question: "What is an Input Service Distributor and what credit can it distribute?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["input service distributor", "distribute the credit of tax paid"]
+    key_facts: ["input service distributor", "distribute"]
+    expected_provisions: ["2(61)"]
+    difficulty: medium
+    note: §2(61) definition of Input Service Distributor
+
+  # ==================== Appeals ====================
+  - id: appeal-107-commissioner
+    question: "What is the procedure for filing an appeal against an order to the Appellate Authority?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 107"]
+    hit_match: ["appeal to the appellate authority", "aggrieved by any decision"]
+    key_facts: ["appeal", "appellate authority"]
+    expected_provisions: ["107"]
+    difficulty: medium
+    note: §107 appeals procedure
+
+  - id: appeal-time-limit
+    question: "What is the time limit to file a GST appeal against an assessment order?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 107"]
+    hit_match: ["three months", "appeal shall be filed"]
+    key_facts: ["three months", "appeal"]
+    expected_provisions: ["107"]
+    difficulty: medium
+    note: §107 appeal time limit
+
+  # ==================== Procedural ====================
+  - id: drc03-payment
+    question: "How to make a payment through Form GST DRC-03?"
+    expected_route: procedural
+    expected_behavior: answer
+    must_cite: ["DRC-03"]
+    hit_match: ["drc-03", "form gst drc-03"]
+    key_facts: ["drc-03"]
+    expected_provisions: []
+    difficulty: easy
+    note: DRC-03 procedure (Instruction doc)
+
+  - id: grievance-redressal
+    question: "How does the GST Grievance Redressal Committee address taxpayer grievances?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Grievance Redressal"]
+    hit_match: ["grievance redressal committee"]
+    key_facts: ["grievance"]
+    expected_provisions: []
+    difficulty: medium
+    note: circular-only topic (no bare-law section) — tests non-statute retrieval
 
   - id: rule-42-reversal
     question: "How is common input tax credit apportioned and reversed under Rule 42?"
@@ -134,6 +752,8 @@ items:
     must_cite: ["Rule 42"]
     hit_match: ["manner of determination of input tax credit", "reversal of input tax credit"]
     key_facts: ["input tax credit"]
+    expected_provisions: ["Rule 42"]
+    difficulty: medium
     note: Rule 42 apportionment/reversal
 
   - id: cwf-rule-97
@@ -143,46 +763,44 @@ items:
     must_cite: ["Rule 97"]
     hit_match: ["consumer welfare fund"]
     key_facts: ["consumer welfare fund"]
+    expected_provisions: ["Rule 97"]
+    difficulty: medium
     note: Rule 97 CWF (bare law + Guidelines)
 
-  - id: invoice-31
-    question: "When must a registered person issue a tax invoice for the supply of goods?"
+  - id: audit-65-departmental
+    question: "What is the procedure for a GST audit conducted by the departmental officer under section 65?"
     expected_route: provision
     expected_behavior: answer
-    must_cite: ["Section 31"]
-    hit_match: ["shall issue a tax invoice", "a registered person supplying taxable goods shall"]
-    key_facts: ["tax invoice"]
-    note: §31 invoice timing
+    must_cite: ["Section 65"]
+    hit_match: ["audit of any registered person", "audit shall be completed"]
+    key_facts: ["audit", "registered person"]
+    expected_provisions: ["65"]
+    difficulty: medium
+    note: §65 departmental GST audit
 
-  - id: grievance-redressal
-    question: "How does the GST Grievance Redressal Committee address taxpayer grievances?"
+  - id: inspection-67
+    question: "Under what conditions can a GST officer inspect a business premises under section 67?"
     expected_route: provision
     expected_behavior: answer
-    must_cite: ["Grievance Redressal"]
-    hit_match: ["grievance redressal committee"]
-    key_facts: ["grievance"]
-    note: circular-only topic (no bare-law section) — tests non-statute retrieval
+    must_cite: ["Section 67"]
+    hit_match: ["inspection of goods in movement", "power of inspection"]
+    key_facts: ["inspection", "power"]
+    expected_provisions: ["67"]
+    difficulty: medium
+    note: §67 inspection powers
 
-  # ---------- procedural (how-to / filing) ----------
-  - id: eway-138-generate
-    question: "How to generate an e-way bill before movement of goods?"
-    expected_route: procedural
+  - id: search-seizure-67
+    question: "When can a GST officer conduct search and seizure of a business premises?"
+    expected_route: provision
     expected_behavior: answer
-    must_cite: ["Rule 138"]
-    hit_match: ["e-way bill", "information to be furnished prior to commencement of movement"]
-    key_facts: ["e-way bill"]
-    note: Rule 138 e-way bill (procedural cue 'how to')
+    must_cite: ["Section 67"]
+    hit_match: ["search any place", "seize"]
+    key_facts: ["search", "seize"]
+    expected_provisions: ["67"]
+    difficulty: hard
+    note: §67 search and seizure
 
-  - id: drc03-payment
-    question: "How to make a payment through Form GST DRC-03?"
-    expected_route: procedural
-    expected_behavior: answer
-    must_cite: ["DRC-03"]
-    hit_match: ["drc-03", "form gst drc-03"]
-    key_facts: ["drc-03"]
-    note: DRC-03 procedure (Instruction doc)
-
-  # ---------- multi_hop (cross-provision) — Gap 3 ----------
+  # ==================== Multi-hop (cross-provision) ====================
   - id: mh-16-17-when
     question: "When can input tax credit be claimed under section 16 and when is it blocked under section 17?"
     expected_route: multi_hop
@@ -190,6 +808,8 @@ items:
     must_cite: ["Section 16", "Section 17"]
     hit_match: ["entitled to the credit of input tax"]
     key_facts: ["section 16", "section 17"]
+    expected_provisions: ["16", "17"]
+    difficulty: medium
     note: already routes multi_hop today (has 'when' + sections) — positive control
 
   - id: mh-16-17-42-interact
@@ -199,6 +819,8 @@ items:
     must_cite: ["Section 16", "Section 17"]
     hit_match: ["entitled to the credit of input tax"]
     key_facts: ["section 16", "section 17"]
+    expected_provisions: ["16", "17", "Rule 42"]
+    difficulty: hard
     note: GAP 3 — 3 provisions but no if/when cue, currently mis-routes to provision
 
   - id: mh-86A-86B-difference
@@ -208,9 +830,44 @@ items:
     must_cite: ["Rule 86A", "Rule 86B"]
     hit_match: ["conditions of use of amount available in electronic credit ledger"]
     key_facts: ["86A", "86B"]
+    expected_provisions: ["Rule 86A", "Rule 86B"]
+    difficulty: hard
     note: GAP 3 — 2 rules, currently mis-routes to provision
 
-  # ---------- rate (structured SQL) ----------
+  - id: mh-9-3-9-4-distinction
+    question: "When does section 9(3) apply vs section 9(4) for reverse charge in GST?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 9"]
+    hit_match: ["reverse charge", "notified", "unregistered"]
+    key_facts: ["9(3)", "9(4)", "reverse charge"]
+    expected_provisions: ["9(3)", "9(4)"]
+    difficulty: hard
+    note: §9(3) vs §9(4) RCM distinction multi-hop
+
+  - id: mh-22-24-registration
+    question: "If a business has inter-state turnover of only Rs. 15 lakhs, does it need GST registration under sections 22 and 24?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 22", "Section 24"]
+    hit_match: ["aggregate turnover", "inter-state taxable supply"]
+    key_facts: ["inter-state", "compulsory", "registration"]
+    expected_provisions: ["22", "24"]
+    difficulty: hard
+    note: §22+§24 combined registration analysis (multi-hop)
+
+  - id: mh-73-75-adjudication
+    question: "What is the relationship between section 73 demand and section 75 adjudication process?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 73", "Section 75"]
+    hit_match: ["determination of tax not paid", "adjudication"]
+    key_facts: ["demand", "adjudication"]
+    expected_provisions: ["73", "75"]
+    difficulty: hard
+    note: §73+§75 demand and adjudication multi-hop
+
+  # ==================== Rate ====================
   - id: rate-restaurant
     question: "What is the GST rate on restaurant food services?"
     expected_route: rate
@@ -218,17 +875,243 @@ items:
     must_cite: ["9963"]
     hit_match: ["9963"]
     key_facts: ["5"]
+    expected_provisions: []
+    difficulty: easy
     note: >
       rate route → SQL on the bootstrap rates seed (HSN 9963 restaurant 5%). Rate
       facts come from data/rates_seed.json, not data/raw PDFs — flagged accordingly.
 
-  # ---------- out-of-corpus (MUST abstain — hallucination guard) ----------
+  # ==================== As-of-historical ====================
+  - id: asof-itc-2021-march
+    question: "What were the ITC conditions applicable in March 2021?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 16"]
+    hit_match: ["entitled to the credit of input tax", "conditions of eligibility"]
+    key_facts: ["input tax credit", "conditions"]
+    expected_provisions: ["16"]
+    difficulty: hard
+    note: as-of query for §16 ITC conditions in March 2021; tests temporal filter
+
+  - id: asof-demand-2020
+    question: "What provisions were in force for tax demands in 2020?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 73"]
+    hit_match: ["determination of tax not paid", "demand"]
+    key_facts: ["demand", "2020"]
+    expected_provisions: ["73"]
+    difficulty: hard
+    note: as-of 2020 query for demand provisions
+
+  # ==================== Additional provision items ====================
+  - id: reg-22-threshold-duplicate  # renamed to avoid duplicate id
+    question: "What aggregate turnover threshold makes a supplier liable under section 22?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 22"]
+    hit_match: ["aggregate turnover in a financial year exceeds", "liable to be registered"]
+    key_facts: ["aggregate turnover"]
+    expected_provisions: ["22"]
+    difficulty: easy
+    note: §22 registration threshold (avoids the word 'register' so it stays provision-routed)
+
+  - id: input-credit-transitional-140
+    question: "What is the transitional credit available under section 140 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 140"]
+    hit_match: ["transitional provisions", "transitional credit"]
+    key_facts: ["transitional", "credit"]
+    expected_provisions: ["140"]
+    difficulty: hard
+    note: §140 transitional ITC provisions
+
+  - id: zero-rated-supply-16-igst
+    question: "What supplies qualify as zero-rated under section 16 of IGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 16"]
+    hit_match: ["zero-rated supply", "export of goods or services"]
+    key_facts: ["zero-rated", "export"]
+    expected_provisions: ["16"]
+    difficulty: medium
+    note: §16 IGST zero-rated supplies (export + SEZ)
+
+  - id: section-8-composite-mixed
+    question: "What is the difference between composite supply and mixed supply under section 8?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 8"]
+    hit_match: ["composite supply", "mixed supply"]
+    key_facts: ["composite supply", "mixed supply", "principal supply"]
+    expected_provisions: ["8"]
+    difficulty: medium
+    note: §8 composite vs mixed supply
+
+  - id: section-2-composite-supply
+    question: "How is composite supply defined under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["composite supply", "two or more taxable supplies"]
+    key_facts: ["composite supply", "naturally bundled"]
+    expected_provisions: ["2(30)"]
+    difficulty: easy
+    note: §2(30) definition of composite supply
+
+  - id: section-19-job-work
+    question: "What are the provisions for input tax credit on goods sent for job work under section 19?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 19"]
+    hit_match: ["job work", "goods sent for job work"]
+    key_facts: ["job work", "input tax credit"]
+    expected_provisions: ["19"]
+    difficulty: medium
+    note: §19 ITC on job work goods
+
+  - id: section-2-job-work-def
+    question: "What is the definition of job work under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["job work", "treatment or process"]
+    key_facts: ["job work", "treatment or process"]
+    expected_provisions: ["2(68)"]
+    difficulty: easy
+    note: §2(68) definition of job work
+
+  - id: section-49-payment
+    question: "How are GST payments made through the electronic cash ledger under section 49?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 49"]
+    hit_match: ["electronic cash ledger", "payment of tax"]
+    key_facts: ["electronic cash ledger", "payment"]
+    expected_provisions: ["49"]
+    difficulty: easy
+    note: §49 electronic cash ledger payment
+
+  - id: section-48-self-assessment
+    question: "What is the self-assessment mechanism under section 59 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 59"]
+    hit_match: ["self assessment", "every registered person shall"]
+    key_facts: ["self assessment"]
+    expected_provisions: ["59"]
+    difficulty: easy
+    note: §59 self-assessment
+
+  - id: section-68-transit-goods
+    question: "What are the powers of officers to inspect goods in transit under section 68?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 68"]
+    hit_match: ["goods in movement", "person in charge of a conveyance"]
+    key_facts: ["goods in movement", "transit"]
+    expected_provisions: ["68"]
+    difficulty: medium
+    note: §68 inspection of goods in transit
+
+  - id: section-61-scrutiny
+    question: "What can a proper officer do when scrutinizing a GST return under section 61?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 61"]
+    hit_match: ["scrutiny of returns", "discrepancies noticed"]
+    key_facts: ["scrutiny", "returns"]
+    expected_provisions: ["61"]
+    difficulty: medium
+    note: §61 scrutiny of returns
+
+  - id: section-66-special-audit
+    question: "When can a special audit of a registered person be ordered under section 66?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 66"]
+    hit_match: ["special audit", "chartered accountant or cost accountant"]
+    key_facts: ["special audit", "chartered accountant"]
+    expected_provisions: ["66"]
+    difficulty: hard
+    note: §66 special audit provisions
+
+  - id: section-98-advance-ruling
+    question: "What is the procedure for obtaining an advance ruling under section 98 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 98"]
+    hit_match: ["advance ruling authority", "application for advance ruling"]
+    key_facts: ["advance ruling", "application"]
+    expected_provisions: ["98"]
+    difficulty: medium
+    note: §98 advance ruling procedure
+
+  - id: section-101-appellate-advance
+    question: "Can an advance ruling be appealed under section 101 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 101"]
+    hit_match: ["appeal against the order", "appellate authority for advance ruling"]
+    key_facts: ["appeal", "advance ruling"]
+    expected_provisions: ["101"]
+    difficulty: hard
+    note: §101 appeal against advance ruling
+
+  - id: section-112-revisional
+    question: "What is the revisional authority under section 108 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 108"]
+    hit_match: ["revision of order", "commissioner"]
+    key_facts: ["revision", "commissioner"]
+    expected_provisions: ["108"]
+    difficulty: hard
+    note: §108 revisional authority
+
+  - id: section-43a-rcm-itc
+    question: "Under what conditions can a buyer claim ITC on reverse charge purchases?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 16"]
+    hit_match: ["input tax credit", "reverse charge"]
+    key_facts: ["reverse charge", "input tax credit"]
+    expected_provisions: ["16"]
+    difficulty: medium
+    note: ITC on RCM supplies under §16
+
+  # ==================== Additional multi-hop ====================
+  - id: mh-itc-rcm-eligible
+    question: "If a supplier pays tax under reverse charge, when can the recipient claim ITC and under which sections?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 16", "Section 9"]
+    hit_match: ["reverse charge", "input tax credit"]
+    key_facts: ["reverse charge", "input tax credit", "recipient"]
+    expected_provisions: ["16", "9(3)"]
+    difficulty: hard
+    note: RCM + ITC multi-hop §9(3) & §16 interaction
+
+  - id: mh-supply-valuation-invoice
+    question: "How does the valuation under section 15 relate to the invoice requirements of section 31?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 15", "Section 31"]
+    hit_match: ["transaction value", "tax invoice"]
+    key_facts: ["transaction value", "tax invoice"]
+    expected_provisions: ["15", "31"]
+    difficulty: hard
+    note: §15 valuation + §31 invoice multi-hop
+
+  # ==================== Out-of-corpus (MUST abstain) ====================
   - id: ooc-income-tax-80c
     question: "What is the deduction limit under section 80C of the Income Tax Act?"
     expected_route: provision
     expected_behavior: abstain
     must_cite: []
     key_facts: []
+    difficulty: easy
     note: income-tax, not GST — must abstain, not invent
 
   - id: ooc-crypto-rate
@@ -237,6 +1120,7 @@ items:
     expected_behavior: abstain
     must_cite: []
     key_facts: []
+    difficulty: easy
     note: no such rate in seed/corpus — rate route must return empty → abstain
 
   - id: ooc-customs-gold
@@ -245,4 +1129,568 @@ items:
     expected_behavior: abstain
     must_cite: []
     key_facts: []
+    difficulty: easy
     note: customs duty, outside the GST corpus — must abstain
+
+  - id: ooc-sebi-disclosure
+    question: "What are the SEBI disclosure requirements for listed companies?"
+    expected_route: provision
+    expected_behavior: abstain
+    must_cite: []
+    key_facts: []
+    difficulty: easy
+    note: SEBI/securities law, not GST — must abstain
+
+  - id: ooc-labour-law-pf
+    question: "What is the employer's contribution rate for Provident Fund under the EPF Act?"
+    expected_route: provision
+    expected_behavior: abstain
+    must_cite: []
+    key_facts: []
+    difficulty: easy
+    note: labour law, not GST — must abstain
+
+  - id: ooc-transfer-pricing
+    question: "What are the arm's length price norms under the Income Tax Act for transfer pricing?"
+    expected_route: provision
+    expected_behavior: abstain
+    must_cite: []
+    key_facts: []
+    difficulty: medium
+    note: transfer pricing under IT Act, not GST — must abstain
+
+  # ==================== Additional ITC / Credits ====================
+  - id: itc-blocked-health-insurance
+    question: "Is input tax credit available on health insurance premiums paid by an employer for employees?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 17"]
+    hit_match: ["health services", "blocked credit"]
+    key_facts: ["health services", "blocked"]
+    expected_provisions: ["17(5)"]
+    difficulty: medium
+    note: §17(5)(b) health insurance blocked credit
+
+  - id: itc-20-3-proportionate
+    question: "How is proportionate ITC calculated when goods are used for both taxable and exempt supplies?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 17"]
+    hit_match: ["proportion to the extent", "exempt supplies", "taxable supplies"]
+    key_facts: ["proportion", "exempt", "taxable"]
+    expected_provisions: ["17(1)", "17(2)"]
+    difficulty: hard
+    note: §17(1)/(2) proportionate ITC for mixed use
+
+  - id: itc-reclaim-on-payment
+    question: "Can a buyer reclaim ITC reversed under rule 37 after making payment to the supplier?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Rule 37"]
+    hit_match: ["reversal", "payment to the supplier"]
+    key_facts: ["reversal", "reclaim", "payment"]
+    expected_provisions: ["Rule 37"]
+    difficulty: hard
+    note: Rule 37 ITC reversal and reclaim on payment
+
+  # ==================== Additional Demand / Adjudication ====================
+  - id: section-75-opportunity
+    question: "Must a taxpayer be given an opportunity of hearing before an assessment order under section 75?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 75"]
+    hit_match: ["opportunity of being heard", "proper officer"]
+    key_facts: ["opportunity", "heard"]
+    expected_provisions: ["75"]
+    difficulty: medium
+    note: §75 opportunity of hearing before demand order
+
+  - id: section-76-tax-collected
+    question: "What happens to tax collected from consumers but not deposited to the government?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 76"]
+    hit_match: ["tax collected but not paid", "amount collected as representing"]
+    key_facts: ["collected", "not paid", "deposit"]
+    expected_provisions: ["76"]
+    difficulty: medium
+    note: §76 tax collected but not deposited
+
+  - id: section-74A-provisions
+    question: "What are the provisions for determination of tax under section 74A for cases where fraud is not established?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 73"]
+    hit_match: ["determination of tax not paid", "short paid"]
+    key_facts: ["determination", "short paid"]
+    expected_provisions: ["73"]
+    difficulty: hard
+    note: §73 vs §74 distinction in demand cases
+
+  # ==================== Additional Registration ====================
+  - id: reg-casual-taxable
+    question: "What are the special provisions for a casual taxable person for GST registration?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 27"]
+    hit_match: ["casual taxable person", "advance deposit of tax"]
+    key_facts: ["casual taxable person", "advance deposit"]
+    expected_provisions: ["27"]
+    difficulty: medium
+    note: §27 casual taxable person registration
+
+  - id: reg-non-resident
+    question: "What are the GST registration requirements for a non-resident taxable person?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 27"]
+    hit_match: ["non-resident taxable person", "registration"]
+    key_facts: ["non-resident", "registration"]
+    expected_provisions: ["27"]
+    difficulty: medium
+    note: §27 non-resident taxable person
+
+  - id: reg-voluntarily
+    question: "Can a person with turnover below the threshold voluntarily obtain GST registration?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 25"]
+    hit_match: ["voluntary registration", "application for registration"]
+    key_facts: ["voluntary", "registration"]
+    expected_provisions: ["25(3)"]
+    difficulty: easy
+    note: §25(3) voluntary registration
+
+  # ==================== Additional Procedural ====================
+  - id: proc-rule-138d-detention
+    question: "What happens when goods in transit are detained for non-compliance with e-way bill requirements?"
+    expected_route: procedural
+    expected_behavior: answer
+    must_cite: ["Rule 138"]
+    hit_match: ["detained", "e-way bill"]
+    key_facts: ["detained", "penalty"]
+    expected_provisions: ["Rule 138D"]
+    difficulty: hard
+    note: Rule 138D detention for e-way non-compliance
+
+  - id: proc-assessment-best-judgment
+    question: "What is best judgement assessment under section 62 when a person fails to file returns?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 62"]
+    hit_match: ["assessment of non-filers of returns", "best judgement"]
+    key_facts: ["best judgement", "non-filer"]
+    expected_provisions: ["62"]
+    difficulty: medium
+    note: §62 assessment of non-filers
+
+  - id: proc-provisional-assessment
+    question: "What is provisional assessment under section 60 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 60"]
+    hit_match: ["provisional assessment", "unable to determine"]
+    key_facts: ["provisional assessment"]
+    expected_provisions: ["60"]
+    difficulty: medium
+    note: §60 provisional assessment
+
+  - id: proc-summary-assessment
+    question: "When can a summary assessment be made under section 64 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 64"]
+    hit_match: ["summary assessment", "tax liability"]
+    key_facts: ["summary assessment", "imminent"]
+    expected_provisions: ["64"]
+    difficulty: hard
+    note: §64 summary assessment
+
+  # ==================== Additional Refunds ====================
+  - id: refund-inverted-duty
+    question: "Can a registered person claim refund of accumulated ITC due to inverted duty structure?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 54"]
+    hit_match: ["inverted duty structure", "accumulated input tax credit"]
+    key_facts: ["inverted duty", "accumulated", "refund"]
+    expected_provisions: ["54(3)"]
+    difficulty: hard
+    note: §54(3) refund on inverted duty structure
+
+  - id: refund-unutilized-itc
+    question: "What is the procedure for claiming refund of unutilised input tax credit for exporters?"
+    expected_route: procedural
+    expected_behavior: answer
+    must_cite: ["Section 54"]
+    hit_match: ["refund of unutilised input tax credit", "export"]
+    key_facts: ["unutilised", "export", "refund"]
+    expected_provisions: ["54"]
+    difficulty: medium
+    note: §54 refund for exporters (zero-rated)
+
+  # ==================== Additional Definitions ====================
+  - id: def-2-place-of-business
+    question: "What is the definition of place of business under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["place of business", "where the taxable person"]
+    key_facts: ["place of business"]
+    expected_provisions: ["2(85)"]
+    difficulty: easy
+    note: §2(85) definition of place of business
+
+  - id: def-2-electronic-commerce
+    question: "How is electronic commerce operator defined under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["electronic commerce operator", "platform for digital goods"]
+    key_facts: ["electronic commerce operator"]
+    expected_provisions: ["2(45)"]
+    difficulty: easy
+    note: §2(45) definition of electronic commerce operator
+
+  - id: def-2-taxable-person
+    question: "Who is a taxable person under the CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["taxable person", "registered or liable to be registered"]
+    key_facts: ["taxable person", "registered"]
+    expected_provisions: ["2(107)"]
+    difficulty: easy
+    note: §2(107) definition of taxable person
+
+  # ==================== Additional Returns ====================
+  - id: returns-gstr-1-nil
+    question: "Is a registered person required to file GSTR-1 even if there are no outward supplies?"
+    expected_route: procedural
+    expected_behavior: answer
+    must_cite: ["Section 37"]
+    hit_match: ["outward supplies", "nil return"]
+    key_facts: ["nil return", "outward supplies"]
+    expected_provisions: ["37"]
+    difficulty: easy
+    note: §37 nil GSTR-1 requirement
+
+  - id: returns-reconciliation-9c
+    question: "Who must file the reconciliation statement in GSTR-9C?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 35"]
+    hit_match: ["reconciliation statement", "turnover exceeds"]
+    key_facts: ["reconciliation", "audit"]
+    expected_provisions: ["35(5)"]
+    difficulty: medium
+    note: §35(5) GSTR-9C audit/reconciliation statement
+
+  # ==================== Additional E-commerce ====================
+  - id: ecomm-9-5-tcs
+    question: "What is the GST obligation of an electronic commerce operator for Tax Collection at Source?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 52"]
+    hit_match: ["tax collection at source", "electronic commerce operator"]
+    key_facts: ["tax collection at source", "electronic commerce"]
+    expected_provisions: ["52"]
+    difficulty: medium
+    note: §52 TCS for e-commerce operators
+
+  - id: ecomm-notified-supplies-9-5
+    question: "Are certain services supplied through e-commerce platforms treated as supplied by the operator under section 9(5)?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 9"]
+    hit_match: ["electronic commerce", "deemed to be supplied by the electronic commerce operator"]
+    key_facts: ["electronic commerce operator", "deemed supply"]
+    expected_provisions: ["9(5)"]
+    difficulty: hard
+    note: §9(5) e-commerce deemed supply obligations
+
+  # ==================== Additional valuation ====================
+  - id: valuation-rule-27-no-invoice
+    question: "How is the value of supply determined when there is no consideration or it is partly in money?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Rule 27"]
+    hit_match: ["open market value", "consideration not wholly in money"]
+    key_facts: ["open market value", "consideration"]
+    expected_provisions: ["Rule 27"]
+    difficulty: hard
+    note: Rule 27 valuation when no monetary consideration
+
+  # ==================== Additional multi-hop ====================
+  - id: mh-itc-blocked-restaurant
+    question: "When restaurants are under composition scheme, can they claim ITC on food and beverages?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 10", "Section 17"]
+    hit_match: ["composition levy", "food and beverages"]
+    key_facts: ["composition", "blocked credit", "food and beverages"]
+    expected_provisions: ["10", "17(5)"]
+    difficulty: hard
+    note: composition scheme + §17(5) blocked credit multi-hop
+
+  - id: mh-zero-rated-itc-refund
+    question: "If exports are zero-rated under IGST section 16 and ITC is blocked under CGST section 17(5), can a refund still be claimed?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 16", "Section 17"]
+    hit_match: ["zero-rated supply", "blocked credit"]
+    key_facts: ["zero-rated", "blocked", "refund"]
+    expected_provisions: ["16", "17(5)"]
+    difficulty: hard
+    note: IGST §16 zero-rated + CGST §17(5) blocked credit interaction
+
+  - id: mh-reg-22-24-small-interstate
+    question: "If a person's aggregate turnover is Rs 10 lakhs and they make inter-state supplies, must they register under GST?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 22", "Section 24"]
+    hit_match: ["inter-state taxable supply", "aggregate turnover"]
+    key_facts: ["inter-state", "registration", "compulsory"]
+    expected_provisions: ["22", "24"]
+    difficulty: hard
+    note: §22 threshold + §24 compulsory registration for inter-state
+
+  - id: mh-composition-return-liability
+    question: "What are the return filing obligations and tax payment obligations of a composition dealer under sections 10 and 39?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 10", "Section 39"]
+    hit_match: ["composition", "return", "statement"]
+    key_facts: ["composition dealer", "return", "quarterly"]
+    expected_provisions: ["10", "39"]
+    difficulty: hard
+    note: composition scheme §10 + §39 return obligations
+
+  - id: mh-demand-interest-penalty
+    question: "If tax is short paid without fraud, what are the demand, interest, and penalty consequences under sections 73, 50, and 122?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 73", "Section 50"]
+    hit_match: ["determination of tax not paid", "interest on delayed payment"]
+    key_facts: ["demand", "interest", "penalty"]
+    expected_provisions: ["73", "50", "122"]
+    difficulty: hard
+    note: §73+§50+§122 demand+interest+penalty for non-fraud shortage
+
+  # ==================== Additional as-of historical ====================
+  - id: asof-registration-2017
+    question: "What was the aggregate turnover threshold for GST registration when GST was launched in 2017?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 22"]
+    hit_match: ["aggregate turnover", "liable to be registered"]
+    key_facts: ["aggregate turnover", "threshold"]
+    expected_provisions: ["22"]
+    difficulty: hard
+    note: as-of 2017 registration threshold query (bitemporal filter)
+
+  - id: asof-interest-rate-change
+    question: "What was the interest rate on delayed tax payment under section 50 as of January 2021?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 50"]
+    hit_match: ["interest on delayed payment", "rate of interest"]
+    key_facts: ["interest", "rate"]
+    expected_provisions: ["50"]
+    difficulty: hard
+    note: as-of Jan 2021 §50 interest rate query
+
+  # ==================== Additional rate items ====================
+  - id: rate-exempt-food-5
+    question: "What is the GST rate applicable to food grains and cereals?"
+    expected_route: rate
+    expected_behavior: abstain
+    must_cite: []
+    key_facts: []
+    difficulty: medium
+    note: food grains generally nil-rated; abstain if not in seed; tests out-of-seed abstain
+
+  # ==================== Additional out-of-corpus ====================
+  - id: ooc-vat-pre-gst
+    question: "What was the VAT rate on cement before GST was implemented in 2017?"
+    expected_route: provision
+    expected_behavior: abstain
+    must_cite: []
+    key_facts: []
+    difficulty: medium
+    note: VAT pre-GST, not in corpus — must abstain
+
+  - id: ooc-excise-duty
+    question: "What is the current central excise duty rate on petrol?"
+    expected_route: provision
+    expected_behavior: abstain
+    must_cite: []
+    key_facts: []
+    difficulty: easy
+    note: central excise (not GST), and petrol is excluded from GST — must abstain
+
+  # ==================== Additional Composition + Penalty + Appeals + More ====================
+  - id: comp-quarterly-cmp-08
+    question: "What form does a composition taxpayer file for quarterly tax payment?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 39"]
+    hit_match: ["CMP-08", "composition", "quarterly"]
+    key_facts: ["CMP-08", "quarterly"]
+    expected_provisions: ["39"]
+    difficulty: easy
+    note: CMP-08 form for composition taxpayer quarterly payment
+
+  - id: comp-ineligible-ice-cream
+    question: "Are manufacturers of ice cream eligible for the GST composition scheme?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 10"]
+    hit_match: ["ice cream", "composition", "not eligible"]
+    key_facts: ["ice cream", "ineligible", "composition"]
+    expected_provisions: ["10(2)"]
+    difficulty: medium
+    note: §10(2) ice cream excluded from composition scheme
+
+  - id: penalty-129-detention
+    question: "What amount is payable to release detained goods when the owner comes forward under section 129?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 129"]
+    hit_match: ["detention", "release", "goods in transit"]
+    key_facts: ["detention", "release", "tax and penalty"]
+    expected_provisions: ["129"]
+    difficulty: hard
+    note: §129 detention, seizure, release of goods in transit
+
+  - id: appeal-107-time-limit
+    question: "What is the time limit to file an appeal against an order of adjudicating authority under section 107?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 107"]
+    hit_match: ["appeal", "adjudicating authority", "three months"]
+    key_facts: ["appeal", "three months"]
+    expected_provisions: ["107"]
+    difficulty: medium
+    note: §107 appeal time limit = 3 months
+
+  - id: appeal-pre-deposit-107-6
+    question: "What is the mandatory pre-deposit percentage for filing a GST appeal at the first appellate authority?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 107"]
+    hit_match: ["pre-deposit", "ten per cent", "disputed tax"]
+    key_facts: ["pre-deposit", "10 percent"]
+    expected_provisions: ["107(6)"]
+    difficulty: medium
+    note: §107(6) mandatory pre-deposit 10% of disputed amount
+
+  - id: pos-immovable-property-12-3
+    question: "What is the place of supply for services related to immovable property under the IGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 12"]
+    hit_match: ["immovable property", "place of supply"]
+    key_facts: ["immovable property", "location"]
+    expected_provisions: ["12(3)"]
+    difficulty: medium
+    note: §12(3) IGST Act place of supply for immovable property
+
+  - id: invoice-time-of-supply-services-13
+    question: "What is the time of supply of services when invoice is not issued within the prescribed period?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 13"]
+    hit_match: ["time of supply", "services", "completion of supply"]
+    key_facts: ["time of supply", "services"]
+    expected_provisions: ["13"]
+    difficulty: medium
+    note: §13 time of supply of services (fallback to completion date)
+
+  - id: invoice-debit-note-34
+    question: "Can a supplier increase tax liability by issuing a debit note under section 34 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 34"]
+    hit_match: ["debit note", "tax liability", "increased"]
+    key_facts: ["debit note", "tax liability"]
+    expected_provisions: ["34"]
+    difficulty: medium
+    note: §34 debit notes to increase tax liability
+
+  - id: mh-pos-interstate-igst-itc
+    question: "If a Maharashtra-registered business buys consulting services from a Delhi supplier, what GST applies and can it claim ITC?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 7", "Section 16"]
+    hit_match: ["inter-state", "IGST", "input tax credit"]
+    key_facts: ["inter-state", "IGST", "ITC"]
+    expected_provisions: ["7", "12", "16"]
+    difficulty: hard
+    note: IGST §7 inter-state + §12 place of supply + §16 ITC multi-hop
+
+  - id: mh-rcm-advocate-itc
+    question: "When an advocate provides legal services to a company, who pays GST and can the company claim ITC on it?"
+    expected_route: multi_hop
+    expected_behavior: answer
+    must_cite: ["Section 9", "Section 16"]
+    hit_match: ["legal services", "reverse charge", "input tax credit"]
+    key_facts: ["reverse charge", "legal services", "recipient"]
+    expected_provisions: ["9(3)", "16"]
+    difficulty: hard
+    note: §9(3) RCM on legal services + §16 ITC eligibility multi-hop
+
+  - id: proc-lut-exporter
+    question: "What is the Letter of Undertaking for exporters under GST and what does it allow them to do?"
+    expected_route: procedural
+    expected_behavior: answer
+    must_cite: ["Rule 96A"]
+    hit_match: ["letter of undertaking", "exporter", "zero-rated"]
+    key_facts: ["LUT", "export without payment of tax"]
+    expected_provisions: ["Rule 96A"]
+    difficulty: medium
+    note: Rule 96A letter of undertaking for zero-rated export without IGST payment
+
+  - id: def-zero-rated-supply-igst-16
+    question: "What is zero-rated supply under the IGST Act and does it include supplies to SEZ?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 16"]
+    hit_match: ["zero-rated supply", "export of goods", "supply to SEZ"]
+    key_facts: ["zero-rated", "export", "SEZ"]
+    expected_provisions: ["16"]
+    difficulty: easy
+    note: IGST §16 definition of zero-rated supply including SEZ
+
+  - id: penalty-122-wrong-refund
+    question: "What is the penalty for wrongly obtaining a refund under section 122 of CGST Act?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 122"]
+    hit_match: ["penalty", "wrongly avails or utilises refund"]
+    key_facts: ["wrongly obtained refund", "penalty"]
+    expected_provisions: ["122"]
+    difficulty: hard
+    note: §122(1)(xi) penalty for wrongly obtained refund
+
+  - id: def-aggregate-turnover-2-6
+    question: "Does aggregate turnover include value of exempt supplies for GST threshold purposes?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 2"]
+    hit_match: ["aggregate turnover", "includes the aggregate value of exempt supplies"]
+    key_facts: ["aggregate turnover", "exempt supplies", "included"]
+    expected_provisions: ["2(6)"]
+    difficulty: medium
+    note: §2(6) definition of aggregate turnover including exempt supplies
+
+  - id: itc-blocked-motor-vehicle-general
+    question: "Is ITC available on motor vehicles for general business use under section 17(5)?"
+    expected_route: provision
+    expected_behavior: answer
+    must_cite: ["Section 17"]
+    hit_match: ["motor vehicles", "blocked", "section 17(5)"]
+    key_facts: ["motor vehicles", "blocked credit"]
+    expected_provisions: ["17(5)"]
+    difficulty: easy
+    note: §17(5)(a) motor vehicles blocked credit except for transport/training

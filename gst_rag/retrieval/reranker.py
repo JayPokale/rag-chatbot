@@ -101,5 +101,78 @@ def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) ->
         for h in rescored:
             if _matches_ref(h.chunk, secs, rules):
                 h.score += spread
+
+    # Authority+recency boost: act > rule > notification > circular > faq.
+    # Nudge is intentionally SMALLER than the section boost so an exact section
+    # match always wins. Gated by config; default off.
+    if get_settings().p("retrieval", "authority_boost", default=False) and rescored:
+        _AUTHORITY = {"act": 4, "rule": 3, "notification": 2, "circular": 1, "faq": 0}
+        vals = [h.score for h in rescored]
+        total_spread = (max(vals) - min(vals)) or 1.0
+        nudge_unit = total_spread * 0.1  # 10% of spread = well below section-boost
+        import datetime
+        today = datetime.date.today()
+        for h in rescored:
+            dt = h.chunk.meta.document_type.value if h.chunk.meta else "circular"
+            tier = _AUTHORITY.get(dt, 0)
+            h.score += tier * nudge_unit
+
     rescored.sort(key=lambda x: x.score, reverse=True)
     return rescored[:top_n]
+
+
+def rerank_batched(
+    sub_queries: list[tuple[str, list[RetrievalHit]]],
+    top_n_per_sub: int = 3,
+) -> list[list[RetrievalHit]]:
+    """Batched cross-encoder rerank for multi_hop sub-queries (4.8).
+
+    Builds ALL (query, chunk) pairs in one CrossEncoder.predict call instead of N
+    serial calls, then splits scores back per sub-query. Falls back to serial rerank
+    on any error. Preserves per-sub-query top-N semantics so one provision can't fill
+    all slots.
+
+    Returns a list of ranked hit lists, one per sub-query.
+    """
+    if not sub_queries:
+        return []
+    model = _model()
+    if model is None or not get_settings().p("retrieval", "batched_rerank", default=True):
+        return [rerank(q, hits, top_n=top_n_per_sub) for q, hits in sub_queries]
+
+    try:
+        cand = int(os.getenv("RERANK_CANDIDATES",
+                             str(get_settings().p("retrieval", "rerank_candidates", default=12))))
+        # build (query, chunk) pairs for all sub-queries, tracking per-sub offsets
+        all_pairs: list[tuple[str, str]] = []
+        offsets: list[tuple[int, int, list[RetrievalHit]]] = []  # (start, end, pool)
+        for q, hits in sub_queries:
+            pool = hits[:cand]
+            start = len(all_pairs)
+            all_pairs.extend((q, h.chunk.text) for h in pool)
+            offsets.append((start, len(all_pairs), pool))
+
+        if not all_pairs:
+            return [[] for _ in sub_queries]
+
+        all_scores = model.predict(all_pairs)
+        results = []
+        for (start, end, pool), (q, _) in zip(offsets, sub_queries):
+            scores = all_scores[start:end]
+            rescored = [
+                RetrievalHit(chunk=h.chunk, score=float(sc), source="rerank")
+                for h, sc in zip(pool, scores)
+            ]
+            secs, rules = _query_refs(q)
+            if (secs or rules) and rescored:
+                vals = [h.score for h in rescored]
+                spread = (max(vals) - min(vals)) or 1.0
+                for h in rescored:
+                    if _matches_ref(h.chunk, secs, rules):
+                        h.score += spread
+            rescored.sort(key=lambda x: x.score, reverse=True)
+            results.append(rescored[:top_n_per_sub])
+        return results
+    except Exception as e:
+        log.warning("batched rerank failed (%s), falling back to serial", e)
+        return [rerank(q, hits, top_n=top_n_per_sub) for q, hits in sub_queries]

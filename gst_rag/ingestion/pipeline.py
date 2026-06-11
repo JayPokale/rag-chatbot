@@ -56,6 +56,23 @@ def ingest_document(text: str, meta: DocMeta, doc_head: str | None = None) -> in
     graph = get_graph()
     for ch in chunks:
         graph.index_chunk(ch)
+
+    # 6.B: extract §2 definitions and update definitions.json incrementally
+    try:
+        from ..query.definitions import extract_definitions, persist_definitions, _load_defs, _DEFS_PATH
+        import json
+        new_defs = extract_definitions(chunks)
+        if new_defs:
+            existing = json.loads(_DEFS_PATH.read_text()) if _DEFS_PATH.exists() else {}
+            for term, cids in new_defs.items():
+                existing.setdefault(term, [])
+                for cid in cids:
+                    if cid not in existing[term]:
+                        existing[term].append(cid)
+            persist_definitions(existing)
+    except Exception as e:
+        log.debug("definition extraction skipped: %s", e)
+
     # invalidate cache for this topic so stale answers don't linger
     if meta.notification_number or meta.document_type.value == "notification":
         try:
@@ -74,6 +91,19 @@ def ingest_path(path: Path, source_url: str | None = None) -> int:
         log.warning("empty parse: %s", path)
         return 0
     meta = extract_meta(text, path.name, source_url)
+
+    # 6.C: auto-extract rate tables from notification PDFs
+    if path.suffix.lower() == ".pdf":
+        try:
+            from .rate_tables import extract_rate_tables
+            from ..rates.db import get_rates_db
+
+            rate_rows = extract_rate_tables(path, meta)
+            if rate_rows:
+                get_rates_db().upsert(rate_rows)
+        except Exception as e:
+            log.debug("rate table extraction skipped for %s: %s", path.name, e)
+
     # Layout-aware text (font/bold headings marked) drives chunking only; metadata
     # and the content hash stay on clean text so doc_id is stable across the change.
     chunk_text = parse_layout(path) or text

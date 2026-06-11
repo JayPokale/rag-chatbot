@@ -1,6 +1,10 @@
 """Initialize Qdrant collection (named dense+sparse vectors) and Postgres rates.
-Safe to re-run. Skips backends that aren't up (logs + continues)."""
+Safe to re-run — create-if-missing by default. Use --force or GST_INIT_FORCE=1
+for an intentional wipe + recreate (data-destructive, use with care)."""
 from __future__ import annotations
+
+import argparse
+import os
 
 from gst_rag.config import get_settings
 from gst_rag.logging_utils import get_logger
@@ -8,32 +12,28 @@ from gst_rag.logging_utils import get_logger
 log = get_logger("init_db")
 
 
-def init_qdrant() -> None:
+def init_qdrant(force: bool = False) -> None:
     s = get_settings()
     try:
-        from qdrant_client import QdrantClient, models as qm
+        from qdrant_client import QdrantClient
+
+        from gst_rag.vectorstore.qdrant_store import ensure_collection
 
         c = QdrantClient(url=s.qdrant_url, timeout=5)
         dim = s.models.get("embedding", {}).get("dim", 1024)
-        c.recreate_collection(
-            collection_name=s.qdrant_collection,
-            vectors_config={"dense": qm.VectorParams(size=dim, distance=qm.Distance.COSINE)},
-            sparse_vectors_config={"sparse": qm.SparseVectorParams()},
-        )
-        # payload indexes: keyword for equality, datetime for the as_of range filter
-        for field in ("meta.is_active", "meta.document_type", "content_hash"):
-            try:
-                c.create_payload_index(s.qdrant_collection, field_name=field,
-                                       field_schema=qm.PayloadSchemaType.KEYWORD)
-            except Exception:
-                pass
-        for field in ("meta.effective_date", "meta.valid_to"):
-            try:
-                c.create_payload_index(s.qdrant_collection, field_name=field,
-                                       field_schema=qm.PayloadSchemaType.DATETIME)
-            except Exception:
-                pass
-        log.info("qdrant collection '%s' ready (dim=%d)", s.qdrant_collection, dim)
+        quant = s.p("retrieval", "quantization", default="int8")
+
+        if not force and c.collection_exists(s.qdrant_collection):
+            count = c.count(s.qdrant_collection).count
+            log.info(
+                "qdrant collection '%s' exists (%d points) — preserved; "
+                "pass --force / GST_INIT_FORCE=1 to recreate",
+                s.qdrant_collection, count,
+            )
+        else:
+            ensure_collection(c, s.qdrant_collection, dim, recreate=force, quantization=quant)
+            log.info("qdrant collection '%s' ready (dim=%d, quant=%s, force=%s)",
+                     s.qdrant_collection, dim, quant, force)
     except Exception as e:
         log.warning("qdrant init skipped: %s", e)
 
@@ -60,7 +60,18 @@ def init_redis() -> None:
 
 
 if __name__ == "__main__":
-    init_qdrant()
+    parser = argparse.ArgumentParser(description="Initialise data stores for GST RAG.")
+    parser.add_argument(
+        "--force", action="store_true",
+        help="Recreate the Qdrant collection (DESTROYS existing indexed data).",
+    )
+    args = parser.parse_args()
+
+    force = args.force or bool(os.getenv("GST_INIT_FORCE"))
+    if force:
+        log.warning("--force/GST_INIT_FORCE set: Qdrant collection will be RECREATED (data wiped)")
+
+    init_qdrant(force=force)
     init_postgres()
     init_neo4j()
     init_redis()

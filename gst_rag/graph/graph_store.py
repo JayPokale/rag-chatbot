@@ -2,6 +2,10 @@
 clarified_by_circular, interpreted_by_judgment). Multi-hop queries traverse it.
 
 Neo4j in production; in-memory adjacency fallback so multi-hop works offline.
+
+4.2: provision nodes hold an ordered LIST of chunk_ids (de-duplicated, capped at
+graph_chunks_per_node). chunk_ids_for returns up to per_node IDs per provision;
+neighbors likewise caps per node.
 """
 from __future__ import annotations
 
@@ -59,8 +63,8 @@ def provision_key(ch: Chunk) -> str:
 class GraphStore:
     def __init__(self) -> None:
         self._driver = None
-        self._adj: dict[str, set[str]] = {}        # node -> neighbor nodes
-        self._node_chunk: dict[str, str] = {}      # node key -> chunk_id
+        self._adj: dict[str, set[str]] = {}           # node -> neighbor nodes
+        self._node_chunk: dict[str, list[str]] = {}   # node key -> [chunk_id, ...]
         try:
             from neo4j import GraphDatabase
 
@@ -70,9 +74,6 @@ class GraphStore:
             log.info("connected neo4j")
             self._ensure_schema()
         except Exception as e:
-            # reset: driver() is lazy and assigns before verify_connectivity() connects,
-            # so a dead server would otherwise leave a non-None driver and every
-            # neighbors()/index_chunk() would hit Neo4j and raise.
             self._driver = None
             log.warning("neo4j unavailable, in-memory graph: %s", e)
 
@@ -82,17 +83,23 @@ class GraphStore:
     def index_chunk(self, ch: Chunk) -> None:
         """Register node + edges from cross_refs."""
         src = self._node_key(ch)
-        self._node_chunk[src] = ch.chunk_id
         if self._driver is None:
+            # In-memory: idempotent ordered append
+            lst = self._node_chunk.setdefault(src, [])
+            if ch.chunk_id not in lst:
+                lst.append(ch.chunk_id)
             self._adj.setdefault(src, set())
             for ref in ch.cross_refs:
                 tgt = self._normalize_ref(ref)
                 self._adj.setdefault(src, set()).add(tgt)
                 self._adj.setdefault(tgt, set()).add(src)
             return
+        # Neo4j: maintain chunk_ids list (apoc-free) + keep scalar chunk_id for back-compat
         with self._driver.session() as ses:
             ses.run(
-                "MERGE (a:Provision {key:$src}) SET a.chunk_id=$cid",
+                "MERGE (a:Provision {key:$src}) "
+                "SET a.chunk_ids = [x IN coalesce(a.chunk_ids,[]) WHERE x <> $cid] + [$cid], "
+                "    a.chunk_id  = coalesce(a.chunk_id, $cid)",
                 src=src, cid=ch.chunk_id,
             )
             for ref in ch.cross_refs:
@@ -107,24 +114,36 @@ class GraphStore:
     def _normalize_ref(ref: str) -> str:
         return _canon_ref(ref)
 
-    def chunk_ids_for(self, keys: list[str]) -> list[str]:
-        """Representative chunk_id for each provision node key that exists. Lets the
-        multi_hop path fetch a NAMED provision (§16, Rule 42) directly instead of hoping
-        a weak 2-word sub-query retrieves it — guarantees coverage even when the LLM
-        (HyDE / planner) is throttled. Empty if the graph isn't populated yet."""
+    def chunk_ids_for(self, keys: list[str], per_node: int | None = None) -> list[str]:
+        """Ordered list of representative chunk_ids for each provision key, capped at
+        per_node (default from config). Prefers the FIRST chunks (≈ chapeau / head)."""
+        if per_node is None:
+            per_node = int(get_settings().p("retrieval", "graph_chunks_per_node", default=3))
         if self._driver is None:
-            return [self._node_chunk[k] for k in keys if k in self._node_chunk]
+            out: list[str] = []
+            for k in keys:
+                ids = self._node_chunk.get(k, [])
+                out.extend(ids[:per_node])
+            return out
         out: list[str] = []
         with self._driver.session() as ses:
             for k in keys:
-                rec = ses.run("MATCH (p:Provision {key:$k}) WHERE p.chunk_id IS NOT NULL "
-                              "RETURN p.chunk_id AS cid", k=k).single()
+                rec = ses.run(
+                    "MATCH (p:Provision {key:$k}) "
+                    "RETURN coalesce(p.chunk_ids, CASE WHEN p.chunk_id IS NOT NULL "
+                    "  THEN [p.chunk_id] ELSE [] END) AS cids",
+                    k=k,
+                ).single()
                 if rec:
-                    out.append(rec["cid"])
+                    cids = rec["cids"] or []
+                    out.extend(cids[:per_node])
         return out
 
-    def neighbors(self, node_keys: list[str], hops: int = 2) -> list[str]:
-        """Return chunk_ids reachable within `hops` of any seed node."""
+    def neighbors(self, node_keys: list[str], hops: int = 2,
+                  per_node: int | None = None) -> list[str]:
+        """Return chunk_ids reachable within `hops` of any seed node, capped per node."""
+        if per_node is None:
+            per_node = int(get_settings().p("retrieval", "graph_chunks_per_node", default=3))
         if self._driver is None:
             frontier = set(node_keys)
             visited = set(node_keys)
@@ -134,17 +153,25 @@ class GraphStore:
                     nxt |= self._adj.get(n, set())
                 frontier = nxt - visited
                 visited |= nxt
-            return [self._node_chunk[n] for n in visited if n in self._node_chunk]
-        out: set[str] = set()
+            out: list[str] = []
+            for n in visited:
+                ids = self._node_chunk.get(n, [])
+                out.extend(ids[:per_node])
+            return out
+        out_set: set[str] = set()
         with self._driver.session() as ses:
             for key in node_keys:
                 res = ses.run(
                     f"MATCH (a:Provision {{key:$key}})-[*1..{hops}]-(b:Provision) "
-                    "WHERE b.chunk_id IS NOT NULL RETURN DISTINCT b.chunk_id AS cid",
+                    "RETURN DISTINCT "
+                    "coalesce(b.chunk_ids, CASE WHEN b.chunk_id IS NOT NULL "
+                    "  THEN [b.chunk_id] ELSE [] END) AS cids",
                     key=key,
                 )
-                out |= {r["cid"] for r in res}
-        return list(out)
+                for r in res:
+                    cids = r["cids"] or []
+                    out_set.update(cids[:per_node])
+        return list(out_set)
 
     def _ensure_schema(self) -> None:
         """Uniqueness constraint (+ implicit index) on Provision.key so MERGE is fast

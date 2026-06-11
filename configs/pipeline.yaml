@@ -6,15 +6,21 @@ retrieval:
                             #   into the pool for the cross-encoder to surface it)
   rerank_candidates: 20     # of the fused pool, cross-encode this many (was 12)
   rerank_top_n: 6           # kept after cross-encoder
-  dense_weight: 0.6         # RRF / weighted fusion
+  dense_weight: 0.6         # weighted RRF (active)
   sparse_weight: 0.4
   small_to_big: true        # search small chunks, feed parent sections
   graph_hops: 2             # cross-ref expansion depth
+  graph_chunks_per_node: 3  # max chunk_ids returned per provision node (4.2)
   hyde: true                # Hypothetical Document Embeddings: LLM writes a statute-
                             #   style passage, embed it for the DENSE search (recall on
                             #   paraphrased queries). 1 small-LLM call/query; falls back
                             #   to the raw query when the LLM is down. Override per-env
                             #   with HYDE_ENABLED=false (e.g. while on a throttled tier).
+  diversify_standard: true  # cap per-provision chunks on provision/procedural routes (6.O)
+  authority_boost: false    # nudge act>rule>notification>circular before top_n trim (6.O)
+  quantization: int8        # int8 | none — applied at collection creation (4.7)
+  batched_rerank: true      # batch all multi_hop sub-query pairs in one reranker call (4.8)
+  parallel_subqueries: false  # ThreadPoolExecutor for sub-query retrieval (unsafe w/ bge-m3)
 
 chunking:
   max_tokens: 480           # atomic legal unit ceiling; capped to embed window (512) at runtime
@@ -68,3 +74,23 @@ verifier:
   fuzzy_threshold: 0.6      # min word-overlap to tie a critic flag to a real answer sentence
   skip_above_confidence: 0.85  # skip the extra verifier LLM pass when confidence >= this
                                #   (well-grounded answers rarely fail). 0 = always verify.
+  nli_threshold: 0.5        # entailment prob below this → claim unsupported (4.4)
+  nli_device: cpu           # device for local NLI model; override with RERANK_DEVICE
+
+crag:
+  enabled: true             # corrective retrieval loop (6.A)
+  max_iters: 2              # hard cap on correction iterations
+  llm_grade: false          # LLM-based relevance grade — free-tier discipline, off by default
+  weak_top_score: 0.0       # rerank top score below this → weak (tune via eval)
+  weak_spread: 0.0          # top1-top2 spread collapse → weak (tune via eval)
+
+ingestion:
+  rate_table_extraction: true   # auto-extract rate schedule tables from notifications (6.C)
+
+definition_linking:
+  enabled: true             # append §2 definition chunks to generation context (6.B)
+  definition_max: 2         # max definition chunks appended per query
+
+trace:
+  enabled: false            # per-stage JSONL tracing; off in prod (6.K)
+

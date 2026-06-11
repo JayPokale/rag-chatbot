@@ -4,8 +4,10 @@ identical past queries cheaply. Invalidated when new notifications land on a top
 Redis-backed with vector similarity; in-memory fallback otherwise. At scale the
 similarity lookup uses a RediSearch HNSW vector index (O(log n)); if the RediSearch
 module is absent (plain redis:7), it falls back to a linear scan over cache:* keys.
-Entries are HASHes {vec: float32 bytes, answer: json} with a TTL — one storage shape
-for both the index and the scan path.
+Entries are HASHes {vec: float32 bytes, answer: json, meta: json} with a TTL.
+
+4.3: meta dict (route, sections, rules, as_of) must match in addition to cosine
+threshold. Namespace bumped to cache:v2: so legacy v1 entries can't serve.
 """
 from __future__ import annotations
 
@@ -22,8 +24,8 @@ from ..schema import Answer
 
 log = get_logger("cache")
 
-_PREFIX = "cache:"
-_INDEX = "gst_cache_idx"
+_PREFIX = "cache:v2:"
+_INDEX = "gst_cache_idx_v2"
 
 
 def _cos(a, b) -> float:
@@ -43,6 +45,18 @@ def _from_bytes(b: bytes) -> array.array:
     return v
 
 
+def _meta_eq(a: Optional[dict], b: Optional[dict]) -> bool:
+    """Exact equality on cache meta dicts.
+    Both None  → match (no-meta mode / backward compat).
+    Mixed None → mismatch (legacy v1 entry vs new v2 query, or vice versa).
+    Both dicts → dict equality."""
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    return a == b
+
+
 class SemanticCache:
     def __init__(self) -> None:
         s = get_settings()
@@ -51,7 +65,8 @@ class SemanticCache:
         self.ttl = int(s.p("cache", "ttl_seconds", default=86400))
         self._redis = None
         self._search = False        # RediSearch vector index available?
-        self._mem: list[tuple[list[float], dict]] = []
+        # In-memory: list of (vec, payload_dict, meta_dict)
+        self._mem: list[tuple[list[float], dict, Optional[dict]]] = []
         try:
             import redis
 
@@ -60,8 +75,6 @@ class SemanticCache:
             log.info("connected redis cache")
             self._ensure_index()
         except Exception as e:
-            # reset: from_url() assigns before ping() connects, so a dead server would
-            # otherwise leave a non-None handle and every op would raise.
             self._redis = None
             log.warning("redis unavailable, in-memory cache: %s", e)
 
@@ -76,8 +89,7 @@ class SemanticCache:
         return "redisearch" if self._search else "scan"
 
     def _ensure_index(self) -> None:
-        """Create the RediSearch HNSW vector index if the module is loaded. Absent
-        module (plain redis) -> self._search stays False -> linear-scan fallback."""
+        """Create the RediSearch HNSW vector index if the module is loaded."""
         try:
             from redis.commands.search.field import TextField, VectorField
             from redis.commands.search.indexDefinition import IndexDefinition, IndexType
@@ -95,6 +107,7 @@ class SemanticCache:
             self._redis.ft(_INDEX).create_index(
                 (
                     TextField("answer", no_index=True),
+                    TextField("meta", no_index=True),
                     VectorField("vec", "HNSW",
                                 {"TYPE": "FLOAT32", "DIM": dim, "DISTANCE_METRIC": "COSINE"}),
                 ),
@@ -108,66 +121,86 @@ class SemanticCache:
     def _vec(self, q: str) -> list[float]:
         return get_embedder().encode_dense([q])[0]
 
-    def get(self, query: str) -> Optional[Answer]:
+    def get(self, query: str, meta: Optional[dict] = None) -> Optional[Answer]:
         if not self.enabled:
             return None
         qv = self._vec(query)
         if self._redis is None:
-            for vec, payload in self._mem:
-                if _cos(qv, vec) >= self.threshold:
+            for vec, payload, entry_meta in self._mem:
+                if _cos(qv, vec) >= self.threshold and _meta_eq(entry_meta, meta):
                     return Answer(**payload)
             return None
         if self._search:
-            ans = self._knn_get(qv)
+            ans = self._knn_get(qv, meta)
             if ans is not None:
                 return ans
-            # KNN miss is authoritative when the index is healthy; only a KNN *error*
-            # flips _search off (below) and the next call scans instead.
             if self._search:
                 return None
-        return self._scan_get(qv)
+        return self._scan_get(qv, meta)
 
-    def _knn_get(self, qv) -> Optional[Answer]:
+    def _knn_get(self, qv, meta: Optional[dict]) -> Optional[Answer]:
         try:
             from redis.commands.search.query import Query
 
             q = (Query("*=>[KNN 1 @vec $b AS score]")
-                 .sort_by("score").return_fields("answer", "score").dialect(2))
+                 .sort_by("score").return_fields("answer", "meta", "score").dialect(2))
             res = self._redis.ft(_INDEX).search(q, query_params={"b": _to_bytes(qv)})
             if not res.docs:
                 return None
             d = res.docs[0]
-            sim = 1.0 - float(d.score)          # redis COSINE returns distance = 1 - sim
-            if sim >= self.threshold:
-                return Answer(**json.loads(d.answer))
-            return None
+            sim = 1.0 - float(d.score)
+            if sim < self.threshold:
+                return None
+            stored_meta = self._parse_meta(getattr(d, "meta", None))
+            if not _meta_eq(stored_meta, meta):
+                return None
+            return Answer(**json.loads(d.answer))
         except Exception as e:
             log.warning("redisearch query failed (%s); falling back to scan", e)
             self._search = False
             return None
 
-    def _scan_get(self, qv) -> Optional[Answer]:
+    def _scan_get(self, qv, meta: Optional[dict]) -> Optional[Answer]:
         for key in self._redis.scan_iter(_PREFIX + "*"):
             vecb = self._redis.hget(key, "vec")
             if not vecb:
                 continue
-            if _cos(qv, _from_bytes(vecb)) >= self.threshold:
-                ansb = self._redis.hget(key, "answer")
-                if ansb:
-                    return Answer(**json.loads(ansb))
+            if _cos(qv, _from_bytes(vecb)) < self.threshold:
+                continue
+            stored_meta = self._parse_meta(self._redis.hget(key, "meta"))
+            if not _meta_eq(stored_meta, meta):
+                continue
+            ansb = self._redis.hget(key, "answer")
+            if ansb:
+                return Answer(**json.loads(ansb))
         return None
 
-    def put(self, query: str, answer: Answer) -> None:
+    @staticmethod
+    def _parse_meta(raw) -> Optional[dict]:
+        if raw is None:
+            return None
+        try:
+            if isinstance(raw, bytes):
+                raw = raw.decode()
+            return json.loads(raw)
+        except Exception:
+            return None
+
+    def put(self, query: str, meta: Optional[dict], answer: Answer) -> None:
         if not self.enabled or answer.abstained:
             return
         qv = self._vec(query)
         if self._redis is None:
-            self._mem.append((qv, answer.model_dump()))
+            self._mem.append((qv, answer.model_dump(), meta))
             return
         key = _PREFIX + hashlib.md5(query.encode()).hexdigest()
         try:
-            self._redis.hset(key, mapping={"vec": _to_bytes(qv),
-                                           "answer": json.dumps(answer.model_dump())})
+            mapping = {
+                "vec": _to_bytes(qv),
+                "answer": json.dumps(answer.model_dump()),
+                "meta": json.dumps(meta) if meta is not None else "",
+            }
+            self._redis.hset(key, mapping=mapping)
             self._redis.expire(key, self.ttl)
         except Exception as e:  # pragma: no cover
             log.warning("cache put failed: %s", e)
@@ -176,7 +209,7 @@ class SemanticCache:
         """Called by ingestion when a new notification touches a topic."""
         kw = keyword.lower()
         if self._redis is None:
-            self._mem = [(v, p) for v, p in self._mem if kw not in json.dumps(p).lower()]
+            self._mem = [(v, p, m) for v, p, m in self._mem if kw not in json.dumps(p).lower()]
             return
         for key in self._redis.scan_iter(_PREFIX + "*"):
             ans = self._redis.hget(key, "answer")
@@ -184,8 +217,7 @@ class SemanticCache:
                 self._redis.delete(key)
 
     def invalidate_all(self) -> int:
-        """Drop every cached answer. Run after a reingest so a changed corpus can
-        never serve a stale cached answer. Returns entries dropped."""
+        """Drop every cached answer. Run after a reingest."""
         if self._redis is None:
             n = len(self._mem)
             self._mem.clear()

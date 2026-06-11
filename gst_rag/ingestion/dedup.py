@@ -34,11 +34,16 @@ class Deduper:
         is kept, preserving citation diversity.
     cross_doc=True: the key is the bare hash, so a passage is kept once across the
         whole corpus (authority-first ingest order keeps the most authoritative copy).
+
+    probe (4.5): optional callable(hashes, doc_id=None) -> set[str] returning
+        already-stored hashes. Used for efficient incremental dedup without a full
+        seen_hashes() scan at init. Session set (self.seen) takes precedence.
     """
 
-    def __init__(self, seen=None, cross_doc: bool = False) -> None:
+    def __init__(self, seen=None, cross_doc: bool = False, probe=None) -> None:
         self.cross_doc = cross_doc
         self.seen: set = set(seen or ())
+        self.probe = probe  # callable(list[str], doc_id=None) -> set[str]
         self.kept = 0
         self.dropped = 0
 
@@ -46,6 +51,16 @@ class Deduper:
         return ch.content_hash if self.cross_doc else (ch.doc_id, ch.content_hash)
 
     def filter_new(self, chunks: list[Chunk]) -> list[Chunk]:
+        # probe the store for already-stored hashes in this batch (4.5)
+        stored: set[str] = set()
+        if self.probe and self.cross_doc:
+            batch_hashes = [ch.content_hash for ch in chunks if ch.content_hash]
+            if batch_hashes:
+                try:
+                    stored = self.probe(batch_hashes)
+                except Exception as e:
+                    log.debug("dedup probe error (ignored): %s", e)
+
         out: list[Chunk] = []
         for ch in chunks:
             if not ch.content_hash:
@@ -56,6 +71,11 @@ class Deduper:
             if key in self.seen:
                 self.dropped += 1
                 continue
+            # cross_doc: also check the live store via probe
+            if self.cross_doc and ch.content_hash in stored:
+                self.seen.add(key)  # remember to avoid repeat probe hits
+                self.dropped += 1
+                continue
             self.seen.add(key)
             out.append(ch)
             self.kept += 1
@@ -64,21 +84,25 @@ class Deduper:
 
 @lru_cache(maxsize=1)
 def get_deduper() -> Deduper:
-    """Process-wide deduper. With cross_doc enabled it is seeded from whatever the
-    store already holds so incremental ingests dedup against existing data too (a
-    fresh store seeds empty). Per-doc mode needs no seed: re-ingesting a document
-    overwrites its own points (deterministic uuid5 ids)."""
+    """Process-wide deduper. With cross_doc enabled:
+    - seeds from store.seen_hashes() for warm init
+    - wires store.hashes_present as a probe callback for efficient incremental checks
+    Per-doc mode needs no seed or probe (deterministic uuid5 ids overwrite on re-ingest)."""
     from ..config import get_settings
 
     cross_doc = bool(get_settings().p("dedup", "cross_doc", default=False))
     seen: set = set()
+    probe = None
     if cross_doc:
         try:
             from ..vectorstore import get_store
 
-            seen = get_store().seen_hashes()
+            store = get_store()
+            seen = store.seen_hashes()
+            # 4.5: wire hashes_present as the probe callback for incremental dedup
+            probe = store.hashes_present
             if seen:
                 log.info("dedup seeded with %d existing content hashes", len(seen))
         except Exception as e:  # never block ingestion on seeding
             log.warning("dedup seed skipped: %s", e)
-    return Deduper(seen, cross_doc=cross_doc)
+    return Deduper(seen, cross_doc=cross_doc, probe=probe)

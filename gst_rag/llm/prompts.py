@@ -43,7 +43,9 @@ def build_context(hits, max_block_chars: int = 1800, total_char_budget: int = 10
         body = (full if len(full) <= max_block_chars else (ch.text or full))[:max_block_chars]
         ref = ch.meta.cite_label()
         eff = ch.meta.effective_date or "n/a"
-        block = f"[{i}] ({ref} | effective {eff})\n{body}"
+        # 6.B: definition hits are labeled so the LLM knows they define a term
+        label = "[definition] " if getattr(h, "source", None) == "definition" else ""
+        block = f"[{i}] {label}({ref} | effective {eff})\n{body}"
         if used + len(block) > total_char_budget and blocks:
             break
         blocks.append(block)

@@ -67,7 +67,7 @@ def test_cache_inmemory_roundtrip_and_invalidate(monkeypatch):
     assert c.search_backend == "memory"
     monkeypatch.setattr(c, "_vec", lambda q: [1.0, 0.0, 0.0])
     ans = Answer(query="q", route="provision", text="hi", confidence=0.9)
-    c.put("gst rate of cement", ans)
+    c.put("gst rate of cement", None, ans)
     got = c.get("gst rate of cement")      # identical vec -> cosine 1.0 >= threshold
     assert got is not None and got.text == "hi"
     assert c.invalidate_all() == 1
@@ -77,7 +77,7 @@ def test_cache_inmemory_roundtrip_and_invalidate(monkeypatch):
 def test_cache_skips_abstained(monkeypatch):
     c = SemanticCache()
     monkeypatch.setattr(c, "_vec", lambda q: [1.0, 0.0])
-    c.put("q", Answer(query="q", route="provision", text="x", abstained=True))
+    c.put("q", None, Answer(query="q", route="provision", text="x", abstained=True))
     assert c.get("q") is None              # abstentions are never cached
 
 

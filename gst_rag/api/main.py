@@ -260,6 +260,32 @@ def section(doc_id: str, chunk_id: str) -> dict:
     }
 
 
+@app.get("/trace/{query_id}")
+def get_trace(query_id: str) -> dict:
+    """Debug: per-stage timings for a query (requires trace.enabled in pipeline.yaml).
+    Returns the stage list from the most recent trace file that contains query_id.
+    Does NOT expose full chunk text — only scores and counts."""
+    import json
+    from pathlib import Path
+    trace_dir = Path(__file__).resolve().parents[2] / "eval-out"
+    stages = []
+    if trace_dir.exists():
+        for f in sorted(trace_dir.glob("trace-*.jsonl"), reverse=True):
+            try:
+                for line in f.read_text().splitlines():
+                    rec = json.loads(line)
+                    if rec.get("query_id") == query_id:
+                        # Strip full text payloads before returning
+                        safe = {k: v for k, v in rec.items()
+                                if k not in ("ctx", "text", "answer")}
+                        stages.append(safe)
+            except Exception:
+                pass
+            if stages:
+                break
+    return {"query_id": query_id, "stages": stages}
+
+
 @app.post("/feedback")
 def feedback(body: FeedbackIn) -> dict:
     """Feedback loop hook: logged for hard-negative mining + embed fine-tune."""

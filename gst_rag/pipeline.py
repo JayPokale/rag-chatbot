@@ -11,7 +11,7 @@ from .llm.confidence import score_confidence, should_abstain
 from .llm.debate import debate, needs_debate
 from .llm.generate import generate_answer
 from .llm.verifier import verify
-from .logging_utils import audit, get_logger
+from .logging_utils import audit, get_logger, trace
 from .query import route, understand
 from .query.condense import condense
 from .query.decompose import decompose
@@ -22,6 +22,16 @@ from .citations import resolve_citations
 log = get_logger("pipeline")
 
 
+def _cache_meta(qa, route_str: str) -> dict:
+    """Metadata dict for cache key — must match exactly for a hit (4.3)."""
+    return {
+        "route": route_str,
+        "sections": sorted(qa.sections),
+        "rules": sorted(qa.rules),
+        "as_of": str(qa.as_of) if qa.as_of else None,
+    }
+
+
 def _is_stub(text: str) -> bool:
     """The LLM client returns this marker when no provider answered (all throttled
     / offline). Verifying or debating a stub just burns more throttled calls."""
@@ -29,15 +39,21 @@ def _is_stub(text: str) -> bool:
 
 
 def _verify_maybe(text: str, ctx: str, confidence: float) -> dict:
-    """Run the grounding verifier, but skip its extra 70B pass when the answer is a
-    stub (all providers throttled) or already high-confidence — those are well-
-    grounded and rarely fail, and the confidence gate already filtered weak
-    retrievals. `verifier.skip_above_confidence: 0` = always verify."""
+    """Run the grounding verifier, but on the high-confidence path use the local
+    NLI model (zero API cost) instead of a blind skip. Falls back to today's
+    behavior when the NLI model is absent. `verifier.skip_above_confidence: 0`
+    = always use the LLM verifier."""
     if _is_stub(text):
         return {"ok": True, "method": "skipped-stub", "unsupported": []}
     thr = get_settings().p("verifier", "skip_above_confidence", default=0.85)
     if thr and confidence >= thr:
-        return {"ok": True, "method": "skipped-high-confidence", "unsupported": []}
+        # 4.4: local NLI instead of a blind pass — zero API cost
+        from .llm.nli import nli_verify
+        vr = nli_verify(text, ctx)
+        if vr["method"] == "skipped-no-nli":
+            # NLI model absent — preserve old behavior exactly
+            return {"ok": True, "method": "skipped-high-confidence", "unsupported": []}
+        return vr
     return verify(text, ctx)
 
 
@@ -77,6 +93,7 @@ def _retrieve_for_route(qa, r: Route):
     if r == Route.multi_hop:
         # decompose -> retrieve+rerank EACH sub-query -> name-fetch -> graph-expand -> diversify.
         from .graph import canon_ref, get_graph, provision_key
+        from .retrieval.reranker import rerank_batched
         from .vectorstore import get_store
 
         top_n = cfg.p("retrieval", "rerank_top_n", default=6)
@@ -84,9 +101,15 @@ def _retrieve_for_route(qa, r: Route):
         # rerank instead lets the most-retrieved provision (e.g. Rule 42) fill every
         # slot and starves the others — the bug that returned 6 Rule-42 chunks (then
         # collapsed to 1 by parent dedup) for the §16/Rule42/§17 query.
+        subs = list(decompose(qa))
+        # 4.8: build retrieval pools for all sub-queries first, then batch-rerank once
+        sub_pairs: list[tuple[str, list]] = []
+        for sub in subs:
+            sub_hits = hybrid_retrieve(sub, flt)
+            sub_pairs.append((augment_query(sub), sub_hits))
+        sub_ranked_lists = rerank_batched(sub_pairs, top_n_per_sub=3)
         sub_tops, picked = [], {}
-        for sub in decompose(qa):
-            ranked_sub = rerank(augment_query(sub), hybrid_retrieve(sub, flt), top_n=3)
+        for ranked_sub in sub_ranked_lists:
             sub_tops.append(ranked_sub)
             for h in ranked_sub:
                 picked.setdefault(h.chunk.chunk_id, h)
@@ -116,22 +139,146 @@ def _retrieve_for_route(qa, r: Route):
     # provision / procedural -> standard hybrid
     hits = hybrid_retrieve(qa.normalized, flt)
     ranked = rerank(qa.normalized, hits)
-    return expand_to_parents(ranked), r.value
+    expanded = expand_to_parents(ranked)
+    if cfg.p("retrieval", "diversify_standard", default=True):
+        top_n = cfg.p("retrieval", "rerank_top_n", default=6)
+        expanded = _diversify(expanded, max_per=3, limit=top_n)
+    return expanded, r.value
+
+
+def _append_definitions(hits: list, qa) -> list:
+    """Append §2 definition chunks to the hit list for generation context (6.B).
+
+    Looks up matched definition chunk_ids, fetches from the store, and appends
+    any not already present in hits. Capped at definition_max. No-op if
+    definitions.json is absent or definition_linking is disabled.
+    """
+    from .query.definitions import match_definitions
+    from .vectorstore import get_store
+
+    try:
+        def_ids = match_definitions(qa.normalized)
+        if not def_ids:
+            return hits
+        existing = {h.chunk.chunk_id for h in hits}
+        new_ids = [cid for cid in def_ids if cid not in existing]
+        if not new_ids:
+            return hits
+        def_hits = get_store().get_by_ids(new_ids)
+        # tag definition hits so build_context can label them
+        for dh in def_hits:
+            dh.chunk.meta.document_type  # ensure accessible
+            object.__setattr__(dh, "source", "definition")
+        return hits + def_hits
+    except Exception:
+        return hits  # never break the pipeline on definition errors
+
+
+def _crag_loop(hits: list, qa, r: Route, route_name: str) -> list:
+    """Corrective retrieval loop (6.A). Returns improved hits or the originals.
+
+    Runs at most crag.max_iters correction passes. Each pass tries the next
+    rewrite strategy. Tracks tried rewrites to avoid exact repeats.
+    Strong on the first check → returns immediately with zero extra cost.
+    """
+    from .retrieval import expand_to_parents, hybrid_retrieve, rerank
+    from .retrieval.grader import grade
+    from .retrieval.hyde import augment_query
+    from .vectorstore.qdrant_store import active_filter
+
+    cfg = get_settings()
+    if not cfg.p("crag", "enabled", default=True):
+        return hits
+
+    if grade(hits, qa) == "strong":
+        return hits
+
+    max_iters = int(cfg.p("crag", "max_iters", default=2))
+    tried: set[str] = set()
+    # Standard filter (keep as_of for bitemporal correctness; NEVER widen it)
+    flt_std = active_filter(
+        as_of=qa.as_of,
+        doc_types=(["faq", "circular", "act", "rule"] if r == Route.procedural else None),
+    )
+    flt_wide = active_filter(as_of=qa.as_of, doc_types=None)  # widen doc_types only
+
+    strategies = ["rewrite_abbrev", "relax_types", "hyde_variant"]
+
+    for _iter in range(max_iters):
+        strat = strategies[_iter % len(strategies)] if _iter < len(strategies) else None
+        if strat is None:
+            break
+
+        candidate: str | None = None
+        use_flt = flt_std
+
+        if strat == "rewrite_abbrev":
+            # 6.P acronym/entity rewrite: normalise expanded form of the query
+            try:
+                from .query.understanding import _normalize
+                candidate = _normalize(qa.normalized)
+            except Exception:
+                candidate = qa.normalized
+
+        elif strat == "relax_types":
+            # widen doc_types (but keep as_of)
+            candidate = qa.normalized
+            use_flt = flt_wide
+
+        elif strat == "hyde_variant":
+            # augment with HyDE
+            try:
+                candidate = augment_query(qa.normalized)
+            except Exception:
+                candidate = qa.normalized
+
+        if candidate is None or candidate in tried:
+            continue
+        tried.add(candidate)
+
+        try:
+            new_hits = hybrid_retrieve(candidate, use_flt)
+            new_ranked = rerank(augment_query(candidate), new_hits)
+            new_expanded = expand_to_parents(new_ranked)
+            if new_expanded and grade(new_expanded, qa) == "strong":
+                log.debug("CRAG iter %d strategy=%s improved retrieval", _iter + 1, strat)
+                return new_expanded
+            # merge: take best from both pools
+            if new_expanded:
+                seen = {h.chunk.chunk_id for h in hits}
+                hits = hits + [h for h in new_expanded if h.chunk.chunk_id not in seen]
+        except Exception as e:
+            log.debug("CRAG iter %d strategy=%s error: %s", _iter + 1, strat, e)
+
+    return hits
 
 
 def answer_query(query: str, history: list[dict] | None = None) -> Answer:
+    import uuid
     s = get_settings()
+    query_id = str(uuid.uuid4())
+    t0 = __import__("time").perf_counter
+
     # multi-turn: resolve a follow-up into a standalone question before the
     # (stateless) pipeline runs. No-op + zero LLM cost when history is empty.
+    _ts = t0()
     standalone = condense(query, history)
+    trace(query_id, "condense", ms=round((t0() - _ts) * 1000, 1), standalone=standalone)
+
+    _ts = t0()
     qa = understand(standalone)
+    trace(query_id, "understand", ms=round((t0() - _ts) * 1000, 1),
+          sections=qa.sections, rules=qa.rules, as_of=str(qa.as_of))
+
+    _ts = t0()
     r = route(qa)
+    trace(query_id, "route", ms=round((t0() - _ts) * 1000, 1), route=r.value)
 
     # --- cache ---
     if s.cache_enabled:
         from .cache import get_cache
 
-        cached = get_cache().get(qa.normalized)
+        cached = get_cache().get(qa.normalized, _cache_meta(qa, r.value))
         if cached:
             cached.route = "cache"
             audit(query, {"route": "cache", "hit": True})
@@ -149,8 +296,17 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         return ans
 
     # --- retrieval routes ---
+    _ts = t0()
     hits, route_name = _retrieve_for_route(qa, r)
+    hits = _crag_loop(hits, qa, r, route_name)
+    trace(query_id, "retrieve", ms=round((t0() - _ts) * 1000, 1),
+          route=route_name, n_hits=len(hits),
+          top_scores=[round(h.score, 4) for h in hits[:5]])
+
+    _ts = t0()
     confidence = score_confidence(hits)
+    trace(query_id, "gate", ms=round((t0() - _ts) * 1000, 1), confidence=confidence,
+          abstained=bool(not hits or should_abstain(confidence)))
 
     if not hits or should_abstain(confidence):
         ans = Answer(
@@ -162,11 +318,20 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         audit(query, {"route": route_name, "confidence": confidence, "abstained": True})
         return ans
 
+    # --- definition linking (6.B): append §2 definition chunks to context ---
+    hits = _append_definitions(hits, qa)
+
     # --- generate ---
+    _ts = t0()
     text, ctx = generate_answer(qa.normalized, hits)
+    trace(query_id, "generate", ms=round((t0() - _ts) * 1000, 1),
+          tokens=len(text.split()))
 
     # --- verify (conditional — skips the 2nd 70B pass when confidence is high) ---
+    _ts = t0()
     vr = _verify_maybe(text, ctx, confidence)
+    trace(query_id, "verify", ms=round((t0() - _ts) * 1000, 1),
+          method=vr.get("method"), ok=vr.get("ok"))
 
     # --- debate escalation (rare) ---
     debated = False
@@ -207,10 +372,15 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     verifier outcome, citations and any grounding warning. Non-streamed routes
     (cache / rate / abstain) emit meta + final with no token events.
     """
+    import uuid
     s = get_settings()
+    query_id = str(uuid.uuid4())
+    t0 = __import__("time").perf_counter
+
     standalone = condense(query, history)
     qa = understand(standalone)
     r = route(qa)
+    trace(query_id, "route", route=r.value)
 
     def _final(ans: Answer):
         return {"type": "final", "answer": ans.model_dump(mode="json")}
@@ -219,7 +389,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     if s.cache_enabled:
         from .cache import get_cache
 
-        cached = get_cache().get(qa.normalized)
+        cached = get_cache().get(qa.normalized, _cache_meta(qa, r.value))
         if cached:
             cached.route = "cache"
             audit(query, {"route": "cache", "hit": True})
@@ -244,6 +414,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
 
     # --- retrieval routes ---
     hits, route_name = _retrieve_for_route(qa, r)
+    hits = _crag_loop(hits, qa, r, route_name)
     confidence = score_confidence(hits)
     as_of = str(qa.as_of) if qa.as_of else None
     yield {"type": "meta", "route": route_name, "confidence": confidence,
@@ -258,6 +429,9 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         audit(query, {"route": route_name, "confidence": confidence, "abstained": True})
         yield _final(ans)
         return
+
+    # --- definition linking (6.B) ---
+    hits = _append_definitions(hits, qa)
 
     # --- generate (streamed draft) ---
     from .llm.generate import generate_answer_stream
@@ -306,4 +480,5 @@ def _maybe_cache(ans: Answer, qa) -> None:
     if get_settings().cache_enabled and not ans.abstained and not _is_stub(ans.text):
         from .cache import get_cache
 
-        get_cache().put(qa.normalized, ans)
+        meta = _cache_meta(qa, ans.route)
+        get_cache().put(qa.normalized, meta, ans)

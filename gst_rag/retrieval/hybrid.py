@@ -10,13 +10,15 @@ from ..schema import RetrievalHit
 from ..vectorstore import get_store
 
 
-def _rrf(rank_lists: list[list[RetrievalHit]], k: int = 60) -> list[RetrievalHit]:
+def _rrf(weighted_lists: list[tuple[list[RetrievalHit], float]], k: int = 60) -> list[RetrievalHit]:
+    """Weighted Reciprocal Rank Fusion. Each list contributes weight/(k+rank+1).
+    Equal weights (1.0, 1.0) reproduces the old unweighted behaviour exactly."""
     scores: dict[str, float] = {}
     best: dict[str, RetrievalHit] = {}
-    for hits in rank_lists:
+    for hits, weight in weighted_lists:
         for rank, h in enumerate(hits):
             cid = h.chunk.chunk_id
-            scores[cid] = scores.get(cid, 0.0) + 1.0 / (k + rank + 1)
+            scores[cid] = scores.get(cid, 0.0) + weight / (k + rank + 1)
             best.setdefault(cid, h)
     fused = []
     for cid, sc in scores.items():
@@ -61,9 +63,11 @@ def hybrid_retrieve(query: str, flt: Optional[dict] = None, top_k: Optional[int]
     search_text = augment_query(query)
     dense_vec = emb.encode_dense([search_text])[0]
     sparse_vec = emb.encode_sparse([search_text])[0]
+    dense_w = float(s.p("retrieval", "dense_weight", default=1.0))
+    sparse_w = float(s.p("retrieval", "sparse_weight", default=1.0))
     dense_hits = store.search_dense(dense_vec, top_k, flt)
     sparse_hits = store.search_sparse(sparse_vec, top_k, flt)
-    fused = _rrf([dense_hits, sparse_hits])
+    fused = _rrf([(dense_hits, dense_w), (sparse_hits, sparse_w)])
     if trace is not None:
         trace["dense"] = dense_hits
         trace["sparse"] = sparse_hits

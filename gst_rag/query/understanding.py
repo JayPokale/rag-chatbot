@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 # Common GST jargon -> expansion (helps both lexical + dense retrieval).
 ABBREV = {
+    # Core taxes
     "itc": "input tax credit",
     "rcm": "reverse charge mechanism",
     "isd": "input service distributor",
@@ -23,7 +24,45 @@ ABBREV = {
     "utgst": "union territory goods and services tax",
     "eway": "electronic way bill",
     "e-way": "electronic way bill",
+    # Extended GST jargon (6.P)
+    "gta": "goods transport agency",
+    "cn": "credit note",
+    "dn": "debit note",
+    "b2b": "business to business",
+    "b2c": "business to consumer",
+    "pos": "place of supply",
+    "fcm": "forward charge mechanism",
+    "qrmp": "quarterly return monthly payment",
+    "lut": "letter of undertaking",
+    "sez": "special economic zone",
+    "cmp": "composition scheme",
+    "arn": "acknowledgement reference number",
+    "asmt": "assessment",
+    "adj": "adjudicating authority",
+    "drc": "demand and recovery",
+    "pmt": "payment",
+    "reg": "registration",
+    "iff": "invoice furnishing facility",
+    "nri": "non-resident individual",
+    "poc": "point of consumption",
+    "evc": "electronic verification code",
+    "otp": "one time password",
+    "aadhar": "aadhaar",
 }
+
+# Multi-token forms that the word-boundary regex won't catch alone (6.P).
+# Matched before the single-word pass; order matters (longer first).
+_MULTI_TOKEN_ABBREV: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"\bGSTR[-\s]9C\b", re.I), "GSTR-9C (annual audit reconciliation statement)"),
+    (re.compile(r"\bGSTR[-\s]9\b", re.I), "GSTR-9 (annual return)"),
+    (re.compile(r"\bGSTR[-\s]3B\b", re.I), "GSTR-3B (monthly self-assessed return)"),
+    (re.compile(r"\bGSTR[-\s]2B\b", re.I), "GSTR-2B (auto-drafted ITC statement)"),
+    (re.compile(r"\bGSTR[-\s]2A\b", re.I), "GSTR-2A (auto-drafted purchase details)"),
+    (re.compile(r"\bGSTR[-\s]1\b", re.I), "GSTR-1 (outward supplies return)"),
+    (re.compile(r"\bCMP[-\s]08\b", re.I), "CMP-08 (composition scheme quarterly statement)"),
+    (re.compile(r"\be[-\s]way\s+bill\b", re.I), "e-way bill (electronic waybill for goods transport)"),
+    (re.compile(r"\bDRC[-\s]03\b", re.I), "DRC-03 (voluntary tax payment form)"),
+]
 
 _HSN = re.compile(r"\bHSN\s*[:\-]?\s*(\d{2,8})\b", re.I)
 _SECTION = re.compile(r"\b(?:section|sec\.?|u/s)\s*(\d+[A-Z]?(?:\([0-9a-z]+\))*)", re.I)
@@ -43,7 +82,22 @@ class QueryAnalysis(BaseModel):
     multi_hop: bool = False
 
 
+def _normalize(text: str) -> str:
+    """Public alias for _expand — used by grader for CRAG acronym rewrite."""
+    return _expand(text)
+
+
 def _expand(text: str) -> str:
+    # Multi-token pass first (GSTR-3B, CMP-08, etc.) — preserves original + appends expansion.
+    for pat, expansion in _MULTI_TOKEN_ABBREV:
+        def _mt_repl(m: re.Match, exp: str = expansion) -> str:
+            orig = m.group(0)
+            # avoid double-expanding: if expansion already appears in context, skip
+            if exp.split("(")[0].strip().lower() in orig.lower():
+                return orig
+            return f"{orig} ({exp})" if exp not in orig else orig
+        text = pat.sub(_mt_repl, text)
+
     def repl(m: re.Match) -> str:
         w = m.group(0)
         exp = ABBREV.get(w.lower())

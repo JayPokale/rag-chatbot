@@ -55,7 +55,10 @@ JUDGE_CACHE = OUT_DIR / ".judge_cache.json"
 
 # Gated metrics (higher = better). A drop below baseline - EPS fails the run.
 GATED = ["route_accuracy", "retrieval_hit_at_k", "citation_precision",
-         "must_cite_recall", "faithfulness", "abstain_correctness"]
+         "must_cite_recall", "faithfulness", "abstain_correctness",
+         "provision_recall_at_k", "provision_mrr"]
+# Provision-level metrics use a wider regression threshold (coarser but still actionable).
+_PROV_EPS = 0.02
 EPS = 0.001
 
 
@@ -79,6 +82,73 @@ def _any_match(tokens, haystack_ws: str, haystack_ns: str) -> bool:
 
 def _all_match(tokens, haystack_ws: str, haystack_ns: str) -> int:
     return sum(1 for t in tokens if _norm_ws(t) in haystack_ws or _norm_nospace(t) in haystack_ns)
+
+
+# ---------------------------------------------------------------- provision-level metrics
+_PROV_RE_STRIP = re.compile(r"^([sr])(\d+[A-Za-z]?)", re.I)
+_PROV_RULE_RE = re.compile(r"^rule\s+(\d+[A-Za-z]?)", re.I)
+_PROV_SEC_RE = re.compile(r"^(?:section|sec\.?)\s+(\d+[A-Za-z]?)", re.I)
+_PROV_BARE_RE = re.compile(r"^(\d+[A-Za-z]?)")
+
+
+def _norm_expected_provision(p: str) -> str:
+    """Normalize expected_provision to base provision_key form (e.g. 's16', 'r37').
+    Strips subsections so '17(5)' -> 's17', 'Rule 37' -> 'r37', 's16' -> 's16'."""
+    p = p.strip()
+    m = _PROV_RE_STRIP.match(p)
+    if m:
+        return m.group(0).lower()
+    m = _PROV_RULE_RE.match(p)
+    if m:
+        return "r" + m.group(1).lower()
+    m = _PROV_SEC_RE.match(p)
+    if m:
+        return "s" + m.group(1).lower()
+    m = _PROV_BARE_RE.match(p)
+    if m:
+        return "s" + m.group(1).lower()
+    return p.lower()
+
+
+def _provision_metrics(expected_provisions: list[str], hits, k: int):
+    """Compute recall@k, MRR, and nDCG at the provision level.
+
+    Returns (recall_at_k, mrr, ndcg) — each None if no expected_provisions.
+    provision_key is extracted from each hit's chunk path so it matches graph store keys.
+    """
+    import math
+    from gst_rag.graph import provision_key
+
+    if not expected_provisions:
+        return None, None, None
+    expected = {_norm_expected_provision(p) for p in expected_provisions}
+
+    # build ranked provision list
+    hit_provisions = [provision_key(h.chunk) for h in hits]
+
+    # recall@k: fraction of expected provisions found in top-k hits
+    top_k_provs = set(hit_provisions[:k])
+    recall_at_k = len(expected & top_k_provs) / len(expected)
+
+    # MRR: for each expected provision, find its first rank (1-based), avg 1/rank
+    mrr_sum = 0.0
+    for prov in expected:
+        for rank, hp in enumerate(hit_provisions, 1):
+            if hp == prov:
+                mrr_sum += 1.0 / rank
+                break  # only first occurrence counts
+    mrr = mrr_sum / len(expected)
+
+    # nDCG@k: binary relevance
+    dcg = 0.0
+    for i, hp in enumerate(hit_provisions[:k], 1):
+        if hp in expected:
+            dcg += 1.0 / math.log2(i + 1)
+    # ideal: all expected provisions found at ranks 1..min(n_expected, k)
+    idcg = sum(1.0 / math.log2(i + 1) for i in range(1, min(len(expected), k) + 1))
+    ndcg = (dcg / idcg) if idcg > 0 else 0.0
+
+    return round(recall_at_k, 4), round(mrr, 4), round(ndcg, 4)
 
 
 # ---------------------------------------------------------------- retrieval diag
@@ -181,15 +251,21 @@ def run_item(item, k, judge_cache, judge_on):
     must_cite = item.get("must_cite") or []
     hit_match = item.get("hit_match") or must_cite
     key_facts = item.get("key_facts") or []
+    expected_provisions = item.get("expected_provisions") or []
 
     # retrieval diagnostic (LLM-free except cached HyDE). Skip for rate (SQL) route.
     final_hits, fused = ([], [])
     hit_rank = fused_rank = None
+    prov_recall, prov_mrr, prov_ndcg = None, None, None
     if pred_route != "rate":
         try:
             final_hits, fused = _retrieve_diag(qa, route(qa))
             hit_rank = _hit_rank(hit_match, final_hits[:k])
             fused_rank = _hit_rank(hit_match, fused)
+            if expected_answer and expected_provisions:
+                prov_recall, prov_mrr, prov_ndcg = _provision_metrics(
+                    expected_provisions, final_hits, k
+                )
         except Exception as e:  # pragma: no cover
             print(f"  ! retrieval diag failed for {item['id']}: {e}", file=sys.stderr)
 
@@ -253,6 +329,8 @@ def run_item(item, k, judge_cache, judge_on):
         "n_citations": len(ans.citations), "must_cite_recall": must_cite_recall,
         "citation_precision": citation_precision, "faithfulness": faithfulness,
         "fact_recall": fact_recall, "confidence": ans.confidence,
+        "provision_recall_at_k": prov_recall, "provision_mrr": prov_mrr,
+        "provision_ndcg": prov_ndcg,
         "latency_s": round(latency, 3), "stub": ans.text.lstrip().startswith("[STUB"),
         "pass": row_pass,
     }
@@ -279,10 +357,29 @@ def aggregate(rows):
         "faithfulness": _mean([r["faithfulness"] for r in rows]),
         "abstain_correctness": _mean([1.0 if r["abstain_correct"] else 0.0 for r in rows]),
         "fact_recall": _mean([r["fact_recall"] for r in rows]),
+        "provision_recall_at_k": _mean([r["provision_recall_at_k"] for r in rows]),
+        "provision_mrr": _mean([r["provision_mrr"] for r in rows]),
+        "provision_ndcg": _mean([r["provision_ndcg"] for r in rows]),
     }
     lats = col("latency_s")
     agg["latency_p50"] = round(statistics.median(lats), 3) if lats else None
     agg["latency_p95"] = round(sorted(lats)[max(0, int(len(lats) * 0.95) - 1)], 3) if lats else None
+
+    # per-route breakdown
+    routes = sorted({r["route_expected"] for r in rows})
+    by_route = {}
+    for rt in routes:
+        rt_rows = [r for r in rows if r["route_expected"] == rt]
+        by_route[rt] = {
+            "n": len(rt_rows),
+            "route_accuracy": _mean([1.0 if r["route_ok"] else 0.0 for r in rt_rows]),
+            "retrieval_hit_at_k": _mean([(1.0 if r["retrieval_hit"] else 0.0)
+                                         for r in rt_rows if r["retrieval_hit"] is not None]),
+            "abstain_correctness": _mean([1.0 if r["abstain_correct"] else 0.0 for r in rt_rows]),
+            "provision_recall_at_k": _mean([r["provision_recall_at_k"] for r in rt_rows]),
+            "provision_mrr": _mean([r["provision_mrr"] for r in rt_rows]),
+        }
+    agg["by_route"] = by_route
     return agg
 
 
@@ -321,19 +418,34 @@ def print_table(rows):
         print(line + ("   [STUB]" if r["stub"] else ""))
 
 
+_PROV_METRICS = {"provision_recall_at_k", "provision_mrr", "provision_ndcg"}
+
+
 def print_aggregate(agg, baseline):
     print("\n=== AGGREGATE ===")
     print(f"items: {agg['n_items']}   passing: {agg['n_pass']}/{agg['n_items']}")
-    for m in GATED + ["fact_recall", "latency_p50", "latency_p95"]:
+    all_metrics = GATED + ["provision_ndcg", "fact_recall", "latency_p50", "latency_p95"]
+    for m in all_metrics:
         cur = agg.get(m)
         base = (baseline or {}).get(m) if baseline else None
+        eps = _PROV_EPS if m in _PROV_METRICS else EPS
         delta = ""
         if base is not None and cur is not None:
             d = cur - base
-            arrow = "▲" if d > EPS else ("▼" if d < -EPS else "=")
+            arrow = "▲" if d > eps else ("▼" if d < -eps else "=")
             delta = f"   (baseline {base:.4f}  {arrow}{d:+.4f})"
         cur_s = f"{cur:.4f}" if isinstance(cur, float) else str(cur)
-        print(f"  {m:22s} {cur_s}{delta}")
+        print(f"  {m:28s} {cur_s}{delta}")
+    # per-route breakdown
+    by_route = agg.get("by_route", {})
+    if by_route:
+        print("\n=== PER-ROUTE ===")
+        print(f"  {'route':14s} {'n':4s} {'rt_acc':7s} {'hit@k':7s} {'abs_ok':7s} {'prov_r@k':9s} {'prov_mrr':8s}")
+        for rt, rv in sorted(by_route.items()):
+            def fv(x): return f"{x:.3f}" if isinstance(x, float) else str(x) if x is not None else " n/a"
+            print(f"  {rt:14s} {rv['n']:4d} {fv(rv['route_accuracy']):7s} "
+                  f"{fv(rv['retrieval_hit_at_k']):7s} {fv(rv['abstain_correctness']):7s} "
+                  f"{fv(rv['provision_recall_at_k']):9s} {fv(rv['provision_mrr']):8s}")
 
 
 def check_regression(agg, baseline):
@@ -344,7 +456,8 @@ def check_regression(agg, baseline):
         cur, base = agg.get(m), baseline.get(m)
         if cur is None or base is None:
             continue
-        if cur < base - EPS:
+        eps = _PROV_EPS if m in _PROV_METRICS else EPS
+        if cur < base - eps:
             regressions.append((m, base, cur))
     return regressions
 
@@ -425,11 +538,23 @@ def main():
 
 
 def _write_md(path, ts, agg, rows):
+    all_metrics = GATED + ["provision_ndcg", "fact_recall", "latency_p50", "latency_p95"]
     lines = [f"# GST RAG eval — {ts}", "", "## Aggregate", ""]
-    lines += [f"- **{m}**: {agg.get(m)}" for m in GATED + ["fact_recall", "latency_p50", "latency_p95"]]
-    lines += [f"- passing: {agg['n_pass']}/{agg['n_items']}", "", "## Per-query", "",
-              "| id | route (pred/exp) | route✓ | abstain✓ | hit_rank | must_cite_recall | faithful | lat(s) | PASS |",
-              "|---|---|---|---|---|---|---|---|---|"]
+    lines += [f"- **{m}**: {agg.get(m)}" for m in all_metrics]
+    lines += [f"- passing: {agg['n_pass']}/{agg['n_items']}"]
+    by_route = agg.get("by_route", {})
+    if by_route:
+        lines += ["", "## Per-route", "",
+                  "| route | n | route_acc | hit@k | abstain_ok | prov_r@k | prov_mrr |",
+                  "|---|---|---|---|---|---|---|"]
+        for rt, rv in sorted(by_route.items()):
+            def fv(x): return f"{x:.3f}" if isinstance(x, float) else str(x) if x is not None else "n/a"
+            lines.append(f"| {rt} | {rv['n']} | {fv(rv['route_accuracy'])} | "
+                         f"{fv(rv['retrieval_hit_at_k'])} | {fv(rv['abstain_correctness'])} | "
+                         f"{fv(rv['provision_recall_at_k'])} | {fv(rv['provision_mrr'])} |")
+    lines += ["", "## Per-query", "",
+              "| id | route (pred/exp) | route✓ | abstain✓ | hit_rank | must_rec | faith | prov_r@k | lat(s) | PASS |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         hr = (str(r["hit_rank"]) if r["hit_rank"] is not None
               else ("-" if r["retrieval_hit"] is None else "MISS"))
@@ -438,6 +563,7 @@ def _write_md(path, ts, agg, rows):
             f"{'✓' if r['route_ok'] else '✗'} | {'✓' if r['abstain_correct'] else '✗'} | {hr} | "
             f"{r['must_cite_recall'] if r['must_cite_recall'] is not None else '-'} | "
             f"{r['faithfulness'] if r['faithfulness'] is not None else '-'} | "
+            f"{r['provision_recall_at_k'] if r['provision_recall_at_k'] is not None else '-'} | "
             f"{r['latency_s']} | {'PASS' if r['pass'] else 'FAIL'} |"
         )
     path.write_text("\n".join(lines))

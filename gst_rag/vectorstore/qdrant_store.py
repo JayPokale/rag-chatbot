@@ -18,6 +18,100 @@ from ..schema import Chunk, RetrievalHit
 log = get_logger("vectorstore")
 
 
+def ensure_collection(client, collection: str, dim: int, *,
+                      recreate: bool = False, quantization: str = "int8") -> None:
+    """Create the Qdrant collection + payload indexes if absent. Safe to call
+    repeatedly — create-if-missing by default; recreate=True for intentional wipe.
+
+    Folds 4.7 quantization: on_disk dense vectors, INT8 scalar quantization,
+    on_disk_payload. A pre-existing collection is left untouched (don't auto-mutate).
+    """
+    from qdrant_client import models as qm
+
+    if recreate:
+        try:
+            quant_cfg = None
+            if quantization == "int8":
+                try:
+                    quant_cfg = qm.ScalarQuantization(
+                        scalar=qm.ScalarQuantizationConfig(
+                            type=qm.ScalarType.INT8,
+                            quantile=0.99,
+                            always_ram=True,
+                        )
+                    )
+                except AttributeError as e:
+                    log.warning("ScalarQuantization unavailable in this qdrant-client (%s); "
+                                "creating without quantization", e)
+            client.recreate_collection(
+                collection_name=collection,
+                vectors_config={"dense": qm.VectorParams(
+                    size=dim, distance=qm.Distance.COSINE, on_disk=True)},
+                sparse_vectors_config={"sparse": qm.SparseVectorParams()},
+                on_disk_payload=True,
+                quantization_config=quant_cfg,
+            )
+        except AttributeError:
+            # on_disk may not exist in older client; fall back
+            client.recreate_collection(
+                collection_name=collection,
+                vectors_config={"dense": qm.VectorParams(size=dim, distance=qm.Distance.COSINE)},
+                sparse_vectors_config={"sparse": qm.SparseVectorParams()},
+            )
+        log.info("qdrant collection '%s' recreated (dim=%d)", collection, dim)
+    elif client.collection_exists(collection):
+        return
+    else:
+        quant_cfg = None
+        if quantization == "int8":
+            try:
+                quant_cfg = qm.ScalarQuantization(
+                    scalar=qm.ScalarQuantizationConfig(
+                        type=qm.ScalarType.INT8,
+                        quantile=0.99,
+                        always_ram=True,
+                    )
+                )
+            except AttributeError as e:
+                log.warning("ScalarQuantization unavailable in this qdrant-client (%s); "
+                            "creating without quantization", e)
+        try:
+            client.create_collection(
+                collection_name=collection,
+                vectors_config={"dense": qm.VectorParams(
+                    size=dim, distance=qm.Distance.COSINE, on_disk=True)},
+                sparse_vectors_config={"sparse": qm.SparseVectorParams()},
+                on_disk_payload=True,
+                quantization_config=quant_cfg,
+            )
+        except TypeError:
+            # older qdrant-client: no on_disk/on_disk_payload/quantization_config
+            client.create_collection(
+                collection_name=collection,
+                vectors_config={"dense": qm.VectorParams(size=dim, distance=qm.Distance.COSINE)},
+                sparse_vectors_config={"sparse": qm.SparseVectorParams()},
+            )
+        log.info("qdrant collection '%s' created (dim=%d, quant=%s)", collection, dim, quantization)
+
+    # Payload indexes — keyword for equality, datetime for as_of range filter
+    for field in ("meta.is_active", "meta.document_type", "content_hash"):
+        try:
+            client.create_payload_index(
+                collection, field_name=field,
+                field_schema=qm.PayloadSchemaType.KEYWORD,
+            )
+        except Exception:
+            pass
+    for field in ("meta.effective_date", "meta.valid_to"):
+        try:
+            client.create_payload_index(
+                collection, field_name=field,
+                field_schema=qm.PayloadSchemaType.DATETIME,
+            )
+        except Exception:
+            pass
+
+
 def _cosine(a: list[float], b: list[float]) -> float:
     s = sum(x * y for x, y in zip(a, b))
     na = sum(x * x for x in a) ** 0.5 or 1.0
@@ -150,6 +244,19 @@ class _MemoryStore:
     def seen_hashes(self) -> set[str]:
         return {r["chunk"].content_hash for r in self._rows if r["chunk"].content_hash}
 
+    def hashes_present(self, hashes: list[str], doc_id: Optional[str] = None) -> set[str]:
+        """Return the subset of hashes already stored. When doc_id given, scopes to that doc."""
+        want = set(hashes)
+        out: set[str] = set()
+        for r in self._rows:
+            ch = r["chunk"]
+            if not ch.content_hash or ch.content_hash not in want:
+                continue
+            if doc_id is not None and ch.doc_id != doc_id:
+                continue
+            out.add(ch.content_hash)
+        return out
+
     def iter_chunks(self):
         for r in self._rows:
             yield r["chunk"]
@@ -202,34 +309,9 @@ class VectorStore:
     # Server URL mode: collection is set up by scripts/init_db.py. Embedded file
     # mode self-initializes here (create-if-missing, never wipes existing data).
     def _ensure_collection(self) -> None:
-        from qdrant_client import models as qm
-
-        if self._client.collection_exists(self.collection):
-            return
         dim = get_settings().models.get("embedding", {}).get("dim", 1024)
-        self._client.create_collection(
-            collection_name=self.collection,
-            vectors_config={"dense": qm.VectorParams(size=dim, distance=qm.Distance.COSINE)},
-            sparse_vectors_config={"sparse": qm.SparseVectorParams()},
-        )
-        for field in ("meta.is_active", "meta.document_type", "content_hash"):
-            try:
-                self._client.create_payload_index(
-                    self.collection, field_name=field,
-                    field_schema=qm.PayloadSchemaType.KEYWORD,
-                )
-            except Exception:
-                pass
-        # datetime so the bitemporal as_of range filter works (see _qfilter)
-        for field in ("meta.effective_date", "meta.valid_to"):
-            try:
-                self._client.create_payload_index(
-                    self.collection, field_name=field,
-                    field_schema=qm.PayloadSchemaType.DATETIME,
-                )
-            except Exception:
-                pass
-        log.info("qdrant collection '%s' created (dim=%d)", self.collection, dim)
+        quant = get_settings().p("retrieval", "quantization", default="int8")
+        ensure_collection(self._client, self.collection, dim, recreate=False, quantization=quant)
 
     def upsert(self, chunks: list[Chunk], dense, sparse) -> None:
         if self._client is None:
@@ -422,6 +504,47 @@ class VectorStore:
         except Exception as e:
             log.warning("seen_hashes scan failed: %s", e)
         return out
+
+    def hashes_present(self, hashes: list[str], doc_id: Optional[str] = None) -> set[str]:
+        """Batch probe: return the subset of content_hashes already present.
+
+        Uses a MatchAny filter so it's O(batch) instead of O(collection). When
+        doc_id is given, also filters by doc_id so a hash under a DIFFERENT document
+        does NOT suppress this document's chunk (cross_doc=False semantics).
+        On any error, returns empty set so ingest over-keeps rather than over-drops.
+        """
+        if not hashes:
+            return set()
+        if self._client is None:
+            return self._mem.hashes_present(hashes, doc_id)
+        from qdrant_client import models as qm
+
+        try:
+            must = [qm.FieldCondition(key="content_hash", match=qm.MatchAny(any=hashes))]
+            if doc_id is not None:
+                must.append(qm.FieldCondition(key="doc_id", match=qm.MatchValue(value=doc_id)))
+            flt = qm.Filter(must=must)
+            out: set[str] = set()
+            offset = None
+            while True:
+                pts, offset = self._client.scroll(
+                    self.collection,
+                    scroll_filter=flt,
+                    limit=min(len(hashes), 1000),
+                    offset=offset,
+                    with_payload=["content_hash"],
+                    with_vectors=False,
+                )
+                for p in pts:
+                    h = (p.payload or {}).get("content_hash")
+                    if h:
+                        out.add(h)
+                if offset is None:
+                    break
+            return out
+        except Exception as e:
+            log.warning("hashes_present probe failed (%s); treating as none present", e)
+            return set()
 
     def iter_chunks(self):
         """Yield every stored Chunk (used by the graph replay at API startup)."""

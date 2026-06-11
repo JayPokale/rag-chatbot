@@ -17,15 +17,16 @@ with citations, confidence gating, and a faithfulness verifier.
 
 GST isn't one retrieval problem — it's three. The pipeline **routes each query** to the engine that can answer it correctly:
 
-| Query type | Example | Engine |
-| --- | --- | --- |
-| 🔎 **Provision / interpret** | *"ITC treatment for motor vehicles"* | Hybrid RAG (dense + sparse) |
-| 🔢 **Rate / HSN lookup** | *"GST rate on cement HSN 2523"* | Text-to-SQL (exact, bitemporal) |
-| 🔗 **Multi-hop / cross-ref** | *"ITC on a 7-seater car for staff transport"* | Graph traversal |
+| Query type | Engine |
+| --- | --- |
+| 🔎 **Provision / interpret** | Hybrid RAG (dense + sparse) |
+| 🔢 **Rate / HSN lookup** | Text-to-SQL (exact, bitemporal) |
+| 🔗 **Multi-hop / cross-ref** | Graph traversal |
 
 On top of routing: **bitemporal law** (what was valid *then* vs *now*), **small-to-big** retrieval,
-**cross-encoder rerank**, an **always-on faithfulness verifier**, **confidence-gated abstention**,
-**debate escalation** for ambiguous/high-value queries, and a **feedback → fine-tune** loop.
+**weighted RRF fusion**, **cross-encoder rerank**, a **CRAG corrective-retrieval loop** (grade → rewrite → re-retrieve),
+a **local NLI faithfulness verifier** (DeBERTa-v3, zero API cost), **§2 definition linking**,
+**confidence-gated abstention**, **debate escalation** for ambiguous/high-value queries, and a **feedback → fine-tune** loop.
 
 Knowledge lives in the vector / graph / SQL stores — **not in the model weights** — so a new
 notification goes live on the next query with zero retraining.
@@ -38,13 +39,14 @@ notification goes live on the next query with zero retraining.
 | --- | --- |
 | **LLM** | Llama-3.3-70B — Groq free tier (primary) → OpenRouter `:free` (fallback) → self-host vLLM |
 | **Embeddings** | `BAAI/bge-m3` — dense **+** sparse, multilingual |
-| **Reranker** | `BAAI/bge-reranker-v2-m3` — cross-encoder |
-| **Vector DB** | Qdrant — hybrid, embedded-file or server |
+| **Reranker** | `BAAI/bge-reranker-v2-m3` — cross-encoder (batched) |
+| **NLI verifier** | `MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli` — local, zero API cost |
+| **Vector DB** | Qdrant — hybrid, embedded-file or server (INT8 quantization) |
 | **Rates DB** | Postgres — bitemporal rate/HSN table (in-memory fallback) |
 | **Graph** | Neo4j / Memgraph — cross-reference graph |
 | **Cache** | Redis — semantic cache |
 | **OCR** | Tesseract — scanned/image-only PDFs (torch-safe) |
-| **Eval** | RAGAS + golden set |
+| **Eval** | RAGAS + 150-item golden set (`tests/eval/golden.yaml`) · provision recall@k · MRR · nDCG |
 
 > Every external store has a **graceful in-memory fallback**, so the pipeline + tests run offline anywhere.
 
@@ -54,48 +56,91 @@ notification goes live on the next query with zero retraining.
 
 ```mermaid
 flowchart TD
-    Q([User query]) --> U[🧠 Understanding<br/>normalize · classify · entities<br/>decompose · HyDE]
-    U --> R{🧭 Router}
+    Q(["User query + history"]) --> MT["🔗 Multi-turn condense<br/>resolve follow-up → standalone"]
+    MT --> SEC["🛡️ Security gate<br/>prompt-injection scan"]
+    SEC --> U["🧠 Understanding<br/>normalize · classify · entities<br/>acronym/Hinglish expand · as-of date"]
 
-    R -->|provision / interpret| HR[🔎 Hybrid retrieve<br/>dense + sparse · bge-m3]
-    R -->|rate / HSN| SQL[🔢 Text-to-SQL<br/>bitemporal Postgres]
-    R -->|multi-hop / cross-ref| G[🔗 Graph traversal<br/>Neo4j + vector entry]
-    R -->|repeat query| C[(⚡ Semantic cache<br/>Redis)]
+    U --> AMBIG{"❓ Ambiguity check"}
 
-    HR --> RR[🎯 Cross-encoder rerank<br/>bge-reranker-v2-m3]
-    RR --> S2B[🔭 Small-to-big<br/>expand to parent section]
+    AMBIG -->|fork detected| CLR["🙋 Clarify route<br/>ask ONE question<br/>quick-reply chips"]
+    CLR -.answer.-> U
 
-    S2B --> GATE
-    SQL --> GATE
-    G --> GATE
+    AMBIG -->|clear| R{"🧭 Router<br/>provision · rate · multi-hop<br/>procedural · computation · cached"}
+
+    R -->|repeat query| C[("⚡ Semantic cache<br/>Redis · cosine + meta-match<br/>route/sections/as-of")]
     C --> ANS
 
-    GATE{🚦 Confidence gate} -->|weak| AB[🛑 Abstain → human handoff]
-    GATE -->|ok| GEN[✍️ Generate<br/>grounded Llama-3.3-70B<br/>structured + citations]
+    R -->|rate / HSN| SQL["🔢 Text-to-SQL<br/>bitemporal Postgres<br/>auto-extracted rate tables"]
 
-    GEN --> VER{✅ Verifier<br/>grounding · temporal<br/>citation resolve}
-    VER -->|fail / ambiguous| DEB[⚔️ Multi-agent debate]
-    DEB --> VER
-    VER -->|pass| ANS[📜 Answer + citations<br/>+ confidence + disclaimer<br/>+ audit log]
+    R -->|computation| COMP["🧮 Computation engine<br/>interest · late fee · ITC reversal<br/>refund Rule 89(4) · pure functions"]
 
-    ANS --> FB[🔁 Feedback loop<br/>hard-neg mining → fine-tune → RAGAS gate]
-    FB -.improves.-> HR
+    R -->|provision / procedural| DEFN["📖 Definition inject<br/>§2 term lookup → append<br/>definition chunks to context"]
+    DEFN --> HYDE["🔮 HyDE<br/>hypothetical statutory passage<br/>disk-cached · 70B · throttle-safe"]
+    HYDE --> HR["🔎 Hybrid retrieve<br/>weighted RRF<br/>dense + sparse · bge-m3<br/>bitemporal as-of filter"]
+
+    R -->|multi-hop / cross-ref| DECOMP["✂️ Decompose<br/>per-provision sub-queries<br/>deterministic + LLM planner"]
+    DECOMP --> HYDE
+    DECOMP --> GR["🔗 Graph traversal<br/>named-provision direct fetch<br/>2-hop neighbor expand<br/>per-provision diversity cap"]
+    GR --> HR
+
+    HR --> CRAG{"🔄 CRAG grader<br/>rerank score · provision coverage<br/>term overlap"}
+
+    CRAG -->|strong| RR
+    CRAG -->|weak — retry| REWRITE["✏️ Query rewrite<br/>decompose differently<br/>filter relax · multi-HyDE"]
+    REWRITE --> HR
+    CRAG -->|still weak after 2 iters| GATE
+
+    HR --> RR["🎯 Cross-encoder rerank<br/>bge-reranker-v2-m3<br/>section-aware boost<br/>authority + recency boost"]
+
+    RR --> S2B["🔭 Small-to-big<br/>expand hit → parent section"]
+    S2B --> RAPTOR["🌲 RAPTOR summary layer<br/>global-intent queries<br/>chapter/section summaries"]
+    RAPTOR --> MMR["🎲 MMR diversity<br/>per-provision cap<br/>all routes"]
+
+    MMR --> GATE
+    SQL --> GATE
+    COMP --> GATE
+
+    GATE{"🚦 Confidence gate"}
+
+    GATE -->|weak| AB["🛑 Abstain → human handoff<br/>route to CA professional"]
+    GATE -->|ok| NLI["🔬 NLI verifier<br/>DeBERTa-v3 always-on<br/>local · zero API cost<br/>claim-level entailment"]
+
+    NLI -->|high confidence| GEN
+    NLI -->|low confidence| LLMVER["✅ LLM verifier<br/>grounding · temporal<br/>citation resolve · span locate"]
+
+    LLMVER -->|fail / ambiguous| DEB["⚔️ Heterogeneous debate<br/>Llama defender<br/>Qwen opponent · Llama judge"]
+    DEB --> LLMVER
+    LLMVER -->|pass| GEN
+
+    GEN["✍️ Generate<br/>grounded Llama-3.3-70B<br/>structured + span citations<br/>conflict presenter<br/>point-in-time provenance"]
+
+    GEN --> CITE["📎 Citation resolver<br/>span-level highlights<br/>clause breadcrumbs<br/>conflict / amendment flags"]
+
+    CITE --> ANS["📜 Answer + citations<br/>confidence + route badge<br/>amendment provenance<br/>disclaimer + audit JSONL trace"]
+
+    ANS --> FB["🔁 Feedback loop<br/>👍👎 persist server-side<br/>hard-neg mining → bge-m3 fine-tune<br/>RAGAS gate before swap"]
+
+    FB -.improves retrieval.-> HR
+    FB -.improves chunking.-> HR
 ```
 
 <details>
 <summary><b>Text version</b></summary>
 
 ```
-QUERY → UNDERSTANDING (normalize · classify · entities · decompose · HyDE)
-      → ROUTER ─┬─ provision → HYBRID RETRIEVE → RERANK → small-to-big
+QUERY → MULTI-TURN CONDENSE → SECURITY GATE
+      → UNDERSTANDING (normalize · acronym expand · classify · entities · as-of date)
+      → ROUTER ─┬─ provision → DEFINITION INJECT → HyDE → HYBRID RETRIEVE
+                │                    → CRAG grade ─┬─ strong → RERANK → small-to-big
+                │                                  └─ weak  → REWRITE → re-retrieve
                 ├─ rate/HSN  → TEXT-TO-SQL (bitemporal Postgres)
-                ├─ multi-hop → GRAPH TRAVERSAL (+vector entry)
-                └─ cached    → SEMANTIC CACHE
+                ├─ multi-hop → DECOMPOSE → GRAPH TRAVERSAL + HYBRID RETRIEVE
+                └─ cached    → SEMANTIC CACHE (cosine + meta-match)
       → CONFIDENCE GATE (weak → ABSTAIN / human handoff)
+      → NLI VERIFIER (DeBERTa-v3, claim-level entailment, local)
+      → LLM VERIFIER → [DEBATE escalation]
       → GENERATE (grounded Llama-3.3-70B, structured + citations)
-      → VERIFIER (grounding + temporal + citation resolve)
-      → [DEBATE escalation]
-      → ANSWER + CITATIONS + CONFIDENCE + disclaimer + audit log
+      → CITATION RESOLVER → ANSWER + citations + confidence + audit JSONL
       → FEEDBACK LOOP → hard-neg mining → embed fine-tune → RAGAS gate
 ```
 
@@ -127,7 +172,7 @@ make serve                 # http://localhost:8000/docs
 curl -s localhost:8000/health | python -m json.tool
 
 # 7 ─ one-shot query
-.venv/bin/python scripts/demo_query.py "GST treatment of ITC for motor vehicles?"
+.venv/bin/python scripts/demo_query.py "your question here"
 ```
 
 > 🔑 Put `GROQ_API_KEY` (and optional `OPENROUTER_API_KEY`) in `.env` — see `.env.example`.
@@ -216,18 +261,28 @@ rag-chatbot/
 │   │   └── markers.py           # shared heading sentinels
 │   ├── embeddings/embedder.py   # bge-m3 (dense + sparse)
 │   ├── vectorstore/qdrant_store.py
-│   ├── query/                   # understanding · router · decompose
+│   ├── query/
+│   │   ├── understanding.py     # normalize · classify · acronym/Hinglish expand
+│   │   ├── router.py            # route → provision / rate / multi-hop / cached
+│   │   ├── decompose.py         # multi-hop sub-query planner
+│   │   └── definitions.py       # §2 term extraction + lookup (6.B)
 │   ├── retrieval/
-│   │   ├── hybrid.py            # dense + sparse + RRF fusion
-│   │   ├── reranker.py          # cross-encoder + section-aware boost
+│   │   ├── hybrid.py            # dense + sparse + weighted RRF fusion
+│   │   ├── reranker.py          # cross-encoder + section-aware boost (batched)
+│   │   ├── grader.py            # CRAG quality grader: strong|weak (6.A)
 │   │   └── small_to_big.py     # expand hit → parent section
 │   ├── rates/                   # bitemporal Postgres + text-to-SQL
 │   ├── graph/graph_store.py     # cross-reference graph (Neo4j)
 │   ├── llm/
 │   │   ├── client.py           # Groq → OpenRouter → stub, 429 backoff
 │   │   ├── generate.py · prompts.py
+│   │   ├── nli.py              # local DeBERTa-v3 NLI faithfulness verifier (4.4)
 │   │   ├── verifier.py · confidence.py · debate.py
 │   │   └── section_render.py    # LLM-clean a cited section for display
+│   ├── ingestion/
+│   │   ├── pipeline.py          # orchestration: parse → chunk → embed → upsert
+│   │   ├── rate_tables.py       # pdfplumber HSN/rate schedule extraction (6.C)
+│   │   └── dedup.py             # per-doc + cross-doc dedup with vector probe
 │   ├── citations/resolver.py    # [n] marker → clean citation label
 │   ├── cache/semantic_cache.py
 │   └── api/main.py              # FastAPI service (also serves frontend/dist)
@@ -242,9 +297,10 @@ rag-chatbot/
 │
 ├── configs/      models.yaml · pipeline.yaml
 ├── data/         raw/ (source PDFs) · rates_seed.json
-├── eval/         golden_set.yaml · ragas_eval.py
-├── scripts/      ingest · init_db · demo_query · remove_doc
-├── tests/        pytest suite
+├── scripts/      ingest · init_db · eval · demo_query · remove_doc
+├── tests/
+│   ├── eval/golden.yaml         # 150-item GST golden set (93 tests pass offline)
+│   └── test_*.py                # grader · cache · graph · RRF · NLI · pipeline
 ├── docker/       docker-compose.yml · Dockerfile
 └── Makefile
 ```
