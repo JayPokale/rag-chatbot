@@ -25,7 +25,16 @@ _NLI_LOCK = threading.Lock()
 
 log = get_logger("nli")
 
-_MAX_SENTENCES = 12
+_MAX_SENTENCES = 12  # default cap; overridden by verifier.nli_max_sentences
+
+
+def _max_sentences() -> int:
+    """Cap on answer sentences NLI scores. Fewer = faster on CPU DeBERTa (the big
+    multi_hop verify cost). Configurable via verifier.nli_max_sentences."""
+    try:
+        return int(get_settings().p("verifier", "nli_max_sentences", default=8))
+    except Exception:
+        return _MAX_SENTENCES
 
 
 def _resolve_model_id() -> str:
@@ -127,7 +136,7 @@ def nli_verify(answer: str, context: str) -> dict:
     cfg = get_settings()
     threshold = float(cfg.p("verifier", "nli_threshold", default=0.5))
 
-    cand = [s for s in _sentences(answer)[:_MAX_SENTENCES] if not _is_insufficiency(s)]
+    cand = [s for s in _sentences(answer)[:_max_sentences()] if not _is_insufficiency(s)]
     if not cand:
         return {"ok": True, "unsupported": [], "method": "nli"}
 

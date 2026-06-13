@@ -162,14 +162,15 @@ halting on a `QueryBudget`), and adds a **POL freshness/policy gate** for bitemp
 
 **Shipped:** shared retrieval core (`retrieve(query, flt, budget, *, deep)`) · hierarchical
 Self-Ask controller (bounded by `QueryBudget`) · ColBERT late-interaction tier · reranker
-calibration · **security gate (prompt-injection scan + PII redaction)** · **deterministic
-computation engine (interest §50 · late fee §47 · ITC reversal Rule 42)** · **POL gate
-(policy + bitemporal freshness + citation coverage)** · model-health gate + eval preflight.
-The controller, ColBERT, and calibration ship **dormant (default-off)** — flip on after a
-spike/eval proves each wins; security/computation/POL are **active by default** (deterministic,
-safe).
-**Roadmap:** amendment-graph (supersede edges) · RAPTOR summary-first · ambiguity→clarify ·
-layout/table-aware parsing · observability/SLO · feedback→retrain loop.
+calibration · **security gate (injection scan + PII redaction, input *and* output)** ·
+**deterministic computation engine (interest §50 · late fee §47 · ITC reversal Rule 42)** ·
+**POL gate (policy + bitemporal freshness + citation coverage + amendment provenance)** ·
+**ambiguity→clarify (quick-reply chips)** · **amendment graph (supersede edges from notif
+text, no reingest)** · **observability/SLO (`GET /metrics`)** · model-health gate + eval
+preflight. The controller, ColBERT, and calibration ship **dormant (default-off)** — flip on
+after a spike/eval proves each wins; everything else is **active by default** (deterministic, safe).
+**Roadmap:** RAPTOR summary-first · true MMR · multi-HyDE · layout/table-aware parsing ·
+feedback→retrain loop · validate+enable the dormant controller/ColBERT/calibration.
 
 ```mermaid
 flowchart TD

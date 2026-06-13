@@ -51,16 +51,57 @@ def enabled() -> bool:
     return bool(get_settings().p("retrieval", "hyde", default=True))
 
 
+def _variants() -> int:
+    """How many hypothetical passages to generate (multi-HyDE). 1 = classic HyDE
+    (one cached call). >1 adds temperature-sampled variants for recall on hard
+    paraphrases — N extra LLM calls/query, so default 1 (throttle-friendly)."""
+    try:
+        return max(1, int(get_settings().p("retrieval", "hyde_variants", default=1)))
+    except Exception:
+        return 1
+
+
 def augment_query(query: str) -> str:
-    """`query + hypothetical passage` for BOTH retrieval and rerank, or the raw query
-    when HyDE is off / the LLM is down. Backed by the cached hyde_passage, so calling
-    it in hybrid_retrieve AND in the reranker costs a single LLM call per query. The
-    raw query stays inline so its terms still count and the cross-encoder + section
-    boost also see the statutory wording ('section 17(5)', 'blocked credit')."""
+    """`query + hypothetical passage(s)` for BOTH retrieval and rerank, or the raw
+    query when HyDE is off / the LLM is down. With hyde_variants=1 this is one cached
+    LLM call per query; >1 appends diverse variants (multi-HyDE). The raw query stays
+    inline so its terms still count and the cross-encoder also sees statutory wording."""
     if not enabled():
         return query
-    passage = hyde_passage(query)
-    return f"{query}\n{passage}" if passage else query
+    n = _variants()
+    if n <= 1:
+        passage = hyde_passage(query)
+        return f"{query}\n{passage}" if passage else query
+    passages = hyde_passages(query, n)
+    return query + "\n" + "\n".join(passages) if passages else query
+
+
+def hyde_passages(query: str, n: int) -> list[str]:
+    """Up to `n` hypothetical passages: variant 0 is the deterministic cached one;
+    1..n-1 are temperature-sampled, separately cached. Skips any that fail/stub."""
+    out: list[str] = []
+    p0 = hyde_passage(query)
+    if p0:
+        out.append(p0)
+    for v in range(1, n):
+        p = _variant_passage(f"{query}\x01v{v}", query)
+        if p:
+            out.append(p)
+    return out
+
+
+def _variant_passage(cache_key: str, query: str) -> str | None:
+    if cache_key in _MEM:
+        return _MEM[cache_key]
+    _disk_load()
+    if cache_key in _DISK:
+        _MEM[cache_key] = _DISK[cache_key]
+        return _DISK[cache_key]
+    passage = _generate(query, temperature=0.7)
+    _MEM[cache_key] = passage
+    if passage:
+        _disk_put(cache_key, passage)
+    return passage
 
 
 def _cache_path() -> Path:
@@ -108,7 +149,7 @@ def hyde_passage(query: str) -> str | None:
     return passage
 
 
-def _generate(query: str) -> str | None:
+def _generate(query: str, temperature: float = 0.0) -> str | None:
     from ..llm.client import get_llm
 
     llm = get_llm()
@@ -120,7 +161,7 @@ def _generate(query: str) -> str | None:
     model = get_settings().p("retrieval", "hyde_model", default="primary")
     try:
         txt = llm.complete(_PROMPT.format(q=query), model=model,
-                           temperature=0.0, max_tokens=128).strip()
+                           temperature=temperature, max_tokens=128).strip()
     except Exception as e:
         log.warning("hyde generation failed: %s", e)
         return None

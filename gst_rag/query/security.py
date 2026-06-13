@@ -46,6 +46,21 @@ def redact_pii(text: str) -> tuple[str, list[str]]:
     return t, tags
 
 
+def scan_output(text: str) -> tuple[str, dict]:
+    """Sanitise a generated answer before it leaves the system (v2 output scan).
+    Redacts any PII that leaked into the answer and flags an echoed system-prompt /
+    injection leak. Returns (clean_text, report). Never raises."""
+    if not text:
+        return text, {"pii": [], "leak": False}
+    clean, pii = redact_pii(text)
+    leak = any(p.search(text) for p in _INJECTION[:5])  # echoed directive/system-prompt
+    if pii:
+        log.info("redacted PII from answer before returning: %s", pii)
+    if leak:
+        log.warning("answer appeared to echo an injected directive")
+    return clean, {"pii": pii, "leak": leak}
+
+
 def scan_input(text: str) -> tuple[str, dict]:
     """Sanitise a user query. Returns (clean_text, report).
 

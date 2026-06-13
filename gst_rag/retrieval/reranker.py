@@ -58,7 +58,7 @@ def _model():
                     "using fusion order only", e)
         return None
     model_name = get_settings().rerank_model
-    maxlen = int(os.getenv("RERANK_MAX_LENGTH", "256"))
+    maxlen = int(os.getenv("RERANK_MAX_LENGTH", "200"))
     device = os.getenv("RERANK_DEVICE", "cpu")
     # Try the configured device, then fall back to CPU. A silent None here (the old
     # behavior) collapses the pipeline to raw fusion order with NO section boost — the

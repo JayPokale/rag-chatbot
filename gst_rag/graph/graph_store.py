@@ -65,6 +65,10 @@ class GraphStore:
         self._driver = None
         self._adj: dict[str, set[str]] = {}           # node -> neighbor nodes
         self._node_chunk: dict[str, list[str]] = {}   # node key -> [chunk_id, ...]
+        # amendment index: target provision key -> list of amendment records, so POL
+        # can flag a cited provision that was amended/superseded. Populated from chunk
+        # text at index time (incl. the startup replay) — no separate reingest needed.
+        self._amends: dict[str, list[dict]] = {}
         try:
             from neo4j import GraphDatabase
 
@@ -80,8 +84,38 @@ class GraphStore:
     def _node_key(self, ch: Chunk) -> str:
         return provision_key(ch)
 
+    def _index_amendments(self, ch: Chunk) -> None:
+        """Record amendment relations found in this chunk's text (backend-agnostic,
+        in-process). 'In section 16 ... shall be substituted' in a notification dated
+        D means section 16 was amended as of D."""
+        try:
+            from .amendments import extract_amendments
+            ams = extract_amendments(ch.text or "")
+            if not ams:
+                return
+            eff = getattr(ch.meta, "effective_date", None)
+            title = getattr(ch.meta, "title", None)
+            doc = ch.doc_id
+            for a in ams:
+                key = _canon_ref(a.target)
+                recs = self._amends.setdefault(key, [])
+                sig = (doc, a.action)
+                if any((r["by_doc"], r["action"]) == sig for r in recs):
+                    continue  # idempotent across replays / repeated chunks
+                recs.append({
+                    "by_doc": doc, "by_title": title,
+                    "date": str(eff) if eff else None, "action": a.action,
+                })
+        except Exception as e:  # never break indexing on amendment parse
+            log.debug("amendment index skipped for %s: %s", ch.chunk_id, e)
+
+    def amendments_for(self, keys: list[str]) -> dict[str, list[dict]]:
+        """Recorded amendments for each provision key (empty when none known)."""
+        return {k: self._amends[k] for k in keys if k in self._amends}
+
     def index_chunk(self, ch: Chunk) -> None:
         """Register node + edges from cross_refs."""
+        self._index_amendments(ch)
         src = self._node_key(ch)
         if self._driver is None:
             # In-memory: idempotent ordered append

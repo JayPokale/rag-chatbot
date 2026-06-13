@@ -160,13 +160,15 @@ def _provision_metrics(expected_provisions: list[str], hits, k: int):
 
 # ---------------------------------------------------------------- retrieval diag
 def _retrieve_diag(qa, r):
-    """Mirror the pipeline's retrieval to expose ranked candidates + the rank of the
-    gold chunk. Uses the same hybrid_retrieve (with a trace) + HyDE-augmented rerank
-    the production path uses. multi_hop is diagnosed on the base hybrid path (graph
-    expansion only ADDS chunks, so this is a lower bound on recall)."""
+    """Diagnose the REAL production retrieval path: route through the shared core
+    `retrieve()` so the eval measures exactly what the pipeline serves — including the
+    ColBERT tier, diversify, and (for multi_hop) the deep graph-expansion path. (The
+    old version hand-rolled hybrid+rerank and SILENTLY BYPASSED ColBERT, so flipping
+    retrieval.colbert had zero effect on the eval.) Also returns the pre-rerank fused
+    list for fused_rank diagnostics."""
     from gst_rag.query.router import Route
-    from gst_rag.retrieval import hybrid_retrieve, rerank, expand_to_parents
-    from gst_rag.retrieval.hyde import augment_query
+    from gst_rag.retrieval import hybrid_retrieve
+    from gst_rag.retrieval.core import retrieve
     from gst_rag.vectorstore.qdrant_store import active_filter
 
     flt = active_filter(
@@ -174,9 +176,9 @@ def _retrieve_diag(qa, r):
         doc_types=(["faq", "circular", "act", "rule"] if r == Route.procedural else None),
     )
     trace: dict = {}
-    hits = hybrid_retrieve(qa.normalized, flt, trace=trace)
-    ranked = rerank(augment_query(qa.normalized), hits)
-    final = expand_to_parents(ranked)
+    hybrid_retrieve(qa.normalized, flt, trace=trace)  # fused list for fused_rank only
+    deep = (r == Route.multi_hop)
+    final = retrieve(qa.normalized, flt, deep=deep, qa=qa if deep else None)
     return final, trace.get("fused", [])
 
 

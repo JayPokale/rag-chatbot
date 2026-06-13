@@ -44,6 +44,35 @@ def _valid_at(meta, as_of: date) -> bool:
     return True
 
 
+def _amendment_notes(hits: list, as_of: Optional[date]) -> list[str]:
+    """Provenance notes when a cited provision is known to have been amended on/before
+    the asked as-of date (so the user verifies the right version). Gated to as-of
+    queries — that's where version matters; keeps normal answers clean. Never raises."""
+    if not as_of:
+        return []
+    try:
+        from ..graph import get_graph, provision_key
+        g = get_graph()
+        notes: list[str] = []
+        seen: set[str] = set()
+        for h in hits:
+            key = provision_key(h.chunk)
+            if key in seen:
+                continue
+            seen.add(key)
+            for rec in g.amendments_for([key]).get(key, []):
+                d = rec.get("date")
+                if d and d <= str(as_of):  # amended by the asked date -> version matters
+                    src = rec.get("by_title") or rec.get("by_doc") or "a later notification"
+                    notes.append(
+                        f"{key} was amended ({rec.get('action')}) by {src} effective {d} "
+                        f"— verify the version applicable as of {as_of}"
+                    )
+        return notes[:3]
+    except Exception:
+        return []
+
+
 def pol_check(hits: list, qa, has_citations: bool) -> tuple[bool, list[str], str]:
     """Return (ok, reasons, severity). `hits` are the evidence chunks the answer was
     built from; `qa` carries the as-of date. Never raises."""
@@ -73,6 +102,13 @@ def pol_check(hits: list, qa, has_citations: bool) -> tuple[bool, list[str], str
             )
             if severity != "block":
                 severity = "warn"
+
+    # amendment provenance (warn-level): cited provision changed by the asked date
+    if severity != "block":
+        amend = _amendment_notes(hits, as_of)
+        if amend:
+            reasons.extend(amend)
+            severity = "warn"
 
     ok = severity != "block"
     if reasons:

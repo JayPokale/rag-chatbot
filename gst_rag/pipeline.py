@@ -304,6 +304,17 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         audit(query, {"route": "chitchat"})
         return ans
 
+    # --- ambiguity: a bare topic ("ITC", "refund") -> ask ONE clarifying question
+    # with quick-reply chips instead of retrieving on noise. Conservative; only
+    # fires on a vague first-turn query (see clarify.detect_ambiguity). ---
+    from .query.clarify import detect_ambiguity
+    amb = detect_ambiguity(qa, history)
+    if amb:
+        audit(query, {"route": "clarify", "topic": amb["question"]})
+        return Answer(query=query, route="clarify", text=amb["question"],
+                      confidence=1.0, abstained=False,
+                      clarify_options=amb["chips"], disclaimer="")
+
     # --- cache ---
     if s.cache_enabled:
         from .cache import get_cache
@@ -425,6 +436,10 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     if pol_reasons:  # warn-level: answer stands, caution appended
         text += "\n\n⚠ " + "; ".join(pol_reasons) + "."
 
+    # --- output scan (v2): redact any PII leaked into the answer; flag echoed injection ---
+    from .query.security import scan_output
+    text, out_report = scan_output(text)
+
     ans = Answer(
         query=query, route=route_name, text=text, citations=citations,
         confidence=confidence, debated=debated,
@@ -499,6 +514,18 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         audit(query, {"route": "chitchat"})
         yield {"type": "meta", "route": "chitchat", "confidence": 1.0,
                "abstained": False}
+        yield _final(ans)
+        return
+
+    # --- ambiguity -> clarify (quick-reply chips, no retrieval) ---
+    from .query.clarify import detect_ambiguity
+    amb = detect_ambiguity(qa, history)
+    if amb:
+        ans = Answer(query=query, route="clarify", text=amb["question"],
+                     confidence=1.0, abstained=False,
+                     clarify_options=amb["chips"], disclaimer="")
+        audit(query, {"route": "clarify"})
+        yield {"type": "meta", "route": "clarify", "confidence": 1.0, "abstained": False}
         yield _final(ans)
         return
 

@@ -34,6 +34,44 @@ def _diversify(hits: list[RetrievalHit], max_per: int = 2, limit: int = 6) -> li
     return out
 
 
+def _cos(a: list[float], b: list[float]) -> float:
+    import math
+    d = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return d / (na * nb) if na and nb else 0.0
+
+
+def mmr_select(hits: list[RetrievalHit], k: int, lam: float = 0.5) -> list[RetrievalHit]:
+    """Maximal Marginal Relevance: pick `k` hits balancing relevance (rerank score)
+    against diversity (low similarity to already-picked), using bge-m3 dense vectors.
+    True MMR — replaces the per-provision cap when retrieval.mmr is on. Falls back to
+    the relevance order if embeddings are unavailable."""
+    if len(hits) <= 1:
+        return hits[:k]
+    from ..embeddings import get_embedder
+    try:
+        vecs = get_embedder().encode_dense([(h.chunk.text or "")[:512] for h in hits])
+    except Exception:
+        return hits[:k]
+    scores = [float(h.score) for h in hits]
+    lo, hi = min(scores), max(scores)
+    rng = (hi - lo) or 1.0
+    rel = [(s - lo) / rng for s in scores]            # normalise relevance to [0,1]
+    selected: list[int] = []
+    cand = list(range(len(hits)))
+    while cand and len(selected) < k:
+        best_i, best_val = cand[0], -1e18
+        for i in cand:
+            div = max((_cos(vecs[i], vecs[j]) for j in selected), default=0.0)
+            val = lam * rel[i] - (1.0 - lam) * div
+            if val > best_val:
+                best_val, best_i = val, i
+        selected.append(best_i)
+        cand.remove(best_i)
+    return [hits[i] for i in selected]
+
+
 def retrieve(
     query: str,
     flt: Any,
@@ -67,7 +105,11 @@ def retrieve(
 
         if cfg.p("retrieval", "diversify_standard", default=True):
             top_n = cfg.p("retrieval", "rerank_top_n", default=6)
-            expanded = _diversify(expanded, max_per=3, limit=top_n)
+            if cfg.p("retrieval", "mmr", default=False):
+                lam = float(cfg.p("retrieval", "mmr_lambda", default=0.5))
+                expanded = mmr_select(expanded, k=top_n, lam=lam)
+            else:
+                expanded = _diversify(expanded, max_per=3, limit=top_n)
         return expanded
 
     # --- deep=True: multi_hop cross-reference expansion ---

@@ -214,10 +214,23 @@ def health(deep: bool = False) -> dict:
     }
 
 
+@app.get("/metrics")
+def metrics() -> dict:
+    """Per-route SLO snapshot: counts, abstain/stub rates, latency p50/p95 (v2 OBS)."""
+    from ..obs import snapshot
+    return snapshot()
+
+
 @app.post("/query", response_model=Answer)
 def query(body: QueryIn) -> Answer:
     _validate_request(body)
-    return answer_query(body.query, [m.model_dump() for m in body.history])
+    import time as _time
+    from ..obs import record
+    t = _time.perf_counter()
+    ans = answer_query(body.query, [m.model_dump() for m in body.history])
+    record(ans.route, (_time.perf_counter() - t) * 1000, ans.abstained,
+           (ans.text or "").lstrip().startswith("[STUB"))
+    return ans
 
 
 @app.post("/query/stream")

@@ -124,6 +124,8 @@ class Answer(BaseModel):
     abstained: bool = False
     debated: bool = False
     as_of: Optional[str] = None
+    # clarify route: quick-reply chips offered when the query is too vague to retrieve
+    clarify_options: Optional[list[str]] = None
     disclaimer: str = (
         "Informational only, not legal advice. Verify against the cited primary source."
     )

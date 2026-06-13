@@ -4,7 +4,10 @@ retrieval:
   hybrid_top_k: 60          # candidates from BM25 ⊕ dense (wider net: paraphrased
                             #   queries e.g. "ITC on motor vehicles" must pull §17(5)
                             #   into the pool for the cross-encoder to surface it)
-  rerank_candidates: 20     # of the fused pool, cross-encode this many (was 12)
+  rerank_candidates: 12     # of the fused pool, cross-encode this many. Lower = faster
+                            #   CPU rerank (the main query latency on a small GPU): 20->12
+                            #   roughly halves cross-encode time; RRF already orders the
+                            #   pool well so the top_n cut stays well-supplied.
   rerank_top_n: 6           # kept after cross-encoder
   dense_weight: 0.6         # weighted RRF (active)
   sparse_weight: 0.4
@@ -16,12 +19,18 @@ retrieval:
   colbert_top_n: 30         # pool size handed to the cross-encoder after ColBERT
   graph_hops: 2             # cross-ref expansion depth
   graph_chunks_per_node: 3  # max chunk_ids returned per provision node (4.2)
+  hyde_variants: 1          # multi-HyDE: number of hypothetical passages per query.
+                            #   1 = classic (one cached call); >1 adds temperature
+                            #   variants for recall — N extra LLM calls, default 1.
   hyde: true                # Hypothetical Document Embeddings: LLM writes a statute-
                             #   style passage, embed it for the DENSE search (recall on
                             #   paraphrased queries). 1 small-LLM call/query; falls back
                             #   to the raw query when the LLM is down. Override per-env
                             #   with HYDE_ENABLED=false (e.g. while on a throttled tier).
   diversify_standard: true  # cap per-provision chunks on provision/procedural routes (6.O)
+  mmr: false                # true MMR (relevance x diversity via bge-m3 vectors) instead
+                            #   of the per-provision cap. Default off until eval-proven.
+  mmr_lambda: 0.5           # MMR tradeoff: 1.0 = pure relevance, 0.0 = pure diversity
   authority_boost: false    # nudge act>rule>notification>circular before top_n trim (6.O)
   quantization: int8        # int8 | none — applied at collection creation (4.7)
   batched_rerank: true      # batch all multi_hop sub-query pairs in one reranker call (4.8)
@@ -90,6 +99,8 @@ verifier:
                             #   models.yaml nli.model. Set a base-size checkpoint for speed,
                             #   e.g. MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli
   nli_warm: true            # warm-load NLI model at startup in a daemon thread (off-request)
+  nli_max_sentences: 8      # max answer sentences NLI scores (was 12). Fewer = faster
+                            #   CPU DeBERTa verify on long multi_hop answers.
   calibrate_rerank: false   # map cross-encoder logits to [0,1] (logistic) so
                             #   the confidence gate threshold is comparable
                             #   across queries. Default off until tuned on eval.
