@@ -17,6 +17,9 @@ from ..pipeline import answer_query, answer_query_stream
 from ..schema import Answer
 from ..vectorstore import get_store
 
+# Run with ONE uvicorn worker when using embedded Qdrant (single-writer file store).
+# Extra workers each open the embedded store independently; losers fall back to an
+# in-memory store and lose all indexed data. Qdrant server mode lifts this constraint.
 app = FastAPI(title="GST RAG", version="0.2.0")
 
 # Permissive CORS — dev convenience (Vite on :5173 hitting :8000 directly).
@@ -38,6 +41,9 @@ def _bootstrap_corpus() -> None:
     run cannot reach this server. When the store is empty, load the sample corpus
     + rate seed in-process so the API has data. No-op once a real Qdrant holds data.
     """
+    from ..health import enforce_real_models
+    enforce_real_models()  # no-op unless REQUIRE_REAL_MODELS=true
+
     import json
 
     from ..config import DATA_DIR
@@ -89,6 +95,41 @@ def _bootstrap_corpus() -> None:
 
 
 @app.on_event("startup")
+def _warm_nli() -> None:
+    """Warm-load the NLI model off the request path (daemon thread).
+
+    Mirrors the bootstrap-ingest daemon pattern: the API is live immediately;
+    the first high-confidence query simply races the warm-load to finish.
+    Gated by verifier.nli_warm (default true) AND skip_above_confidence > 0
+    (if the verifier LLM pass is always skipped, NLI never runs anyway).
+    """
+    from ..config import get_settings
+    from ..logging_utils import get_logger
+    import threading
+
+    log = get_logger("api")
+    try:
+        cfg = get_settings()
+        if not cfg.p("verifier", "nli_warm", default=True):
+            return
+        if cfg.p("verifier", "skip_above_confidence", default=0.85) <= 0:
+            return
+
+        def _do_warm():
+            try:
+                from ..llm.nli import warm
+                ok = warm()
+                log.info("NLI warm-load: %s", "ready" if ok else "model absent (skipped)")
+            except Exception as e:
+                log.warning("NLI warm-load failed: %s", e)
+
+        threading.Thread(target=_do_warm, name="nli-warm", daemon=True).start()
+        log.info("NLI warm-load started in background")
+    except Exception as e:
+        log.warning("NLI warm-load hook error: %s", e)
+
+
+@app.on_event("startup")
 def _bootstrap_graph() -> None:
     """Cross-process graph safety net. index_chunk runs in the INGEST process, so when
     the graph backend is in-memory (Neo4j down) the API process would query an empty
@@ -136,11 +177,24 @@ class FeedbackIn(BaseModel):
     note: str | None = None
 
 
+def _validate_request(body: QueryIn) -> None:
+    """Raise HTTP 413 when query or history exceed configured limits."""
+    from ..config import get_settings
+    cfg = get_settings()
+    max_chars = cfg.p("api", "max_query_chars", default=2000)
+    max_turns = cfg.p("api", "max_history_turns", default=24)
+    if len(body.query) > max_chars:
+        raise HTTPException(413, f"query too long (max {max_chars} chars)")
+    if len(body.history) > max_turns:
+        raise HTTPException(413, f"history too long (max {max_turns} turns)")
+
+
 @app.get("/health")
-def health() -> dict:
+def health(deep: bool = False) -> dict:
     """Per-backend status so it's visible which path is live vs degraded to fallback."""
     from ..cache import get_cache
     from ..graph import get_graph
+    from ..health import model_status
     from ..rates.db import get_rates_db
 
     store = get_store()
@@ -156,11 +210,13 @@ def health() -> dict:
             "neo4j": "connected" if get_graph().connected else "memory",
         },
         "cache_search": cache.search_backend,                            # redisearch|scan|memory
+        "models": model_status(deep=deep),
     }
 
 
 @app.post("/query", response_model=Answer)
 def query(body: QueryIn) -> Answer:
+    _validate_request(body)
     return answer_query(body.query, [m.model_dump() for m in body.history])
 
 
@@ -171,6 +227,7 @@ def query_stream(body: QueryIn) -> StreamingResponse:
     Tokens are the live (unverified) draft; the `final` event carries the
     verified answer, citations and confidence. See pipeline.answer_query_stream.
     """
+    _validate_request(body)  # validate before building StreamingResponse so 413 is plain JSON
     import json
 
     hist = [m.model_dump() for m in body.history]
@@ -265,6 +322,9 @@ def get_trace(query_id: str) -> dict:
     """Debug: per-stage timings for a query (requires trace.enabled in pipeline.yaml).
     Returns the stage list from the most recent trace file that contains query_id.
     Does NOT expose full chunk text — only scores and counts."""
+    from ..config import get_settings
+    if not get_settings().p("trace", "api_enabled", default=False):
+        raise HTTPException(404, "trace API disabled")
     import json
     from pathlib import Path
     trace_dir = Path(__file__).resolve().parents[2] / "eval-out"

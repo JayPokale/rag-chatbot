@@ -1,13 +1,15 @@
 import { useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, Square } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export function Composer({
   onSubmit,
+  onStop,
   busy,
   autoFocus,
 }: {
   onSubmit: (value: string) => void;
+  onStop?: () => void;
   busy: boolean;
   autoFocus?: boolean;
 }) {
@@ -16,7 +18,7 @@ export function Composer({
 
   const send = () => {
     const v = value.trim();
-    if (!v || busy) return;
+    if (!v || busy) return; // can't send while a reply is generating
     onSubmit(v);
     setValue("");
     if (ref.current) ref.current.style.height = "auto";
@@ -25,7 +27,7 @@ export function Composer({
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      send();
+      send(); // no-ops while busy — user may type but not send
     }
   };
 
@@ -45,28 +47,38 @@ export function Composer({
         rows={1}
         value={value}
         autoFocus={autoFocus}
-        disabled={busy}
         onChange={(e) => {
           setValue(e.target.value);
           autosize();
         }}
         onKeyDown={onKey}
-        placeholder="Ask about GST law, rates, or cross-references…"
-        className="max-h-[200px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground disabled:opacity-50"
+        placeholder={busy ? "Type your next question…" : "Ask about GST law, rates, or cross-references…"}
+        className="max-h-[200px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
       />
-      <button
-        onClick={send}
-        disabled={!canSend}
-        aria-label="Send"
-        className={cn(
-          "grid size-9 shrink-0 place-items-center rounded-xl transition-colors",
-          canSend
-            ? "bg-foreground text-background hover:bg-foreground/90"
-            : "cursor-not-allowed bg-secondary text-muted-foreground",
-        )}
-      >
-        <ArrowUp className="size-4" />
-      </button>
+      {busy ? (
+        <button
+          onClick={onStop}
+          aria-label="Stop generating"
+          title="Stop generating"
+          className="grid size-9 shrink-0 place-items-center rounded-xl bg-foreground text-background transition-colors hover:bg-foreground/90"
+        >
+          <Square className="size-3.5 fill-current" />
+        </button>
+      ) : (
+        <button
+          onClick={send}
+          disabled={!canSend}
+          aria-label="Send"
+          className={cn(
+            "grid size-9 shrink-0 place-items-center rounded-xl transition-colors",
+            canSend
+              ? "bg-foreground text-background hover:bg-foreground/90"
+              : "cursor-not-allowed bg-secondary text-muted-foreground",
+          )}
+        >
+          <ArrowUp className="size-4" />
+        </button>
+      )}
     </div>
   );
 }

@@ -31,6 +31,9 @@
   --animate-fade-up: fade-up 0.4s ease-out both;
   --animate-fade-in: fade-in 0.4s ease-out both;
   --animate-aurora: aurora 12s ease-in-out infinite;
+  --animate-step-in: step-in 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-shimmer: shimmer 2s linear infinite;
+  --animate-pulse-ring: pulse-ring 1.6s ease-out infinite;
 
   @keyframes fade-up {
     from { opacity: 0; transform: translateY(12px); }
@@ -48,6 +51,21 @@
   @keyframes blink {
     0%, 60%, 100% { opacity: 0.3; }
     30% { opacity: 1; }
+  }
+  /* each new activity step slides up + fades in */
+  @keyframes step-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  /* moving sheen across the active "thinking" label */
+  @keyframes shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+  /* expanding ring around the active dot */
+  @keyframes pulse-ring {
+    0% { transform: scale(0.8); opacity: 0.6; }
+    70%, 100% { transform: scale(2.4); opacity: 0; }
   }
 }
 
@@ -98,4 +116,22 @@
   background: oklch(0.17 0.008 280 / 60%);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+}
+
+/* animated gradient sheen for the active "thinking" line */
+@utility shimmer-text {
+  background: linear-gradient(
+    100deg,
+    var(--color-muted-foreground) 30%,
+    var(--color-foreground) 50%,
+    var(--color-muted-foreground) 70%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .shimmer-text { animation: none; color: var(--color-foreground); }
 }

@@ -82,31 +82,55 @@ export interface StreamMeta {
   abstained: boolean;
 }
 
+export interface StreamStatus {
+  stage: string;
+  label: string;
+  count?: number;
+  items?: string[];
+}
+
 export interface StreamHandlers {
   onMeta?: (m: StreamMeta) => void;
   onToken?: (t: string) => void;
   onFinal?: (a: Answer) => void;
   onError?: (msg: string) => void;
+  onStatus?: (s: StreamStatus) => void;
 }
 
-/** POST /query/stream and dispatch SSE events (meta -> token* -> final). */
+/** POST /query/stream and dispatch SSE events (status* -> meta -> token* -> final).
+ *  Pass `signal` to cancel the request (Stop button) — an abort resolves quietly,
+ *  it does NOT call onError. */
 export async function streamQuery(
   query: string,
   history: ChatMsg[],
   h: StreamHandlers,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const r = await fetch("/query/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, history }),
-  });
+  let r: Response;
+  try {
+    r = await fetch("/query/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, history }),
+      signal,
+    });
+  } catch (e) {
+    if ((e as Error)?.name === "AbortError") return; // user stopped — silent
+    throw e;
+  }
   if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
 
   const reader = r.body.getReader();
   const dec = new TextDecoder();
   let buf = "";
   for (;;) {
-    const { done, value } = await reader.read();
+    let done: boolean, value: Uint8Array | undefined;
+    try {
+      ({ done, value } = await reader.read());
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError") return; // user stopped mid-stream
+      throw e;
+    }
     if (done) break;
     buf += dec.decode(value, { stream: true });
     const blocks = buf.split("\n\n");
@@ -124,6 +148,7 @@ export async function streamQuery(
       else if (ev.type === "token") h.onToken?.(ev.text as string);
       else if (ev.type === "final") h.onFinal?.(ev.answer as Answer);
       else if (ev.type === "error") h.onError?.(ev.message as string);
+      else if (ev.type === "status") h.onStatus?.(ev as unknown as StreamStatus);
     }
   }
 }

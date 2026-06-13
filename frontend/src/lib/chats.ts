@@ -163,5 +163,15 @@ export function useChats() {
     );
   }, []);
 
-  return { chats, active, activeId, create, select, remove, rename, addTurn, updateLast };
+  // Drop the last turn — used on Stop to remove the in-progress draft placeholder
+  // (we show the whole answer or nothing, so a cancelled draft leaves no remnant).
+  const removeLast = useCallback((id: string) => {
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id === id && c.turns.length ? { ...c, turns: c.turns.slice(0, -1) } : c,
+      ),
+    );
+  }, []);
+
+  return { chats, active, activeId, create, select, remove, rename, addTurn, updateLast, removeLast };
 }

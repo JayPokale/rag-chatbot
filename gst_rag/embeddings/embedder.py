@@ -6,11 +6,14 @@ hash embedding so the pipeline, ingestion, and tests still run anywhere.
 from __future__ import annotations
 
 import hashlib
+import threading
 from functools import lru_cache
 from typing import Optional
 
 from ..config import get_settings
 from ..logging_utils import get_logger
+
+_ENCODE_LOCK = threading.Lock()
 
 log = get_logger("embedder")
 _DIM = 1024
@@ -57,31 +60,53 @@ class Embedder:
     # --- public ---
     def encode_dense(self, texts: list[str]) -> list[list[float]]:
         if self._real:
-            out = self._model.encode(
-                texts, return_dense=True, return_sparse=False,
-                batch_size=self._batch, max_length=self._maxlen,
-            )
+            with _ENCODE_LOCK:
+                out = self._model.encode(
+                    texts, return_dense=True, return_sparse=False,
+                    batch_size=self._batch, max_length=self._maxlen,
+                )
             return [v.tolist() for v in out["dense_vecs"]]
         return [self._hash_vec(t) for t in texts]
 
     def encode_sparse(self, texts: list[str]) -> list[dict[int, float]]:
         """Lexical sparse weights (term-id -> weight) for hybrid search."""
         if self._real:
-            out = self._model.encode(
-                texts, return_dense=False, return_sparse=True,
-                batch_size=self._batch, max_length=self._maxlen,
-            )
+            with _ENCODE_LOCK:
+                out = self._model.encode(
+                    texts, return_dense=False, return_sparse=True,
+                    batch_size=self._batch, max_length=self._maxlen,
+                )
             return [
                 {int(k): float(v) for k, v in d.items()} for d in out["lexical_weights"]
             ]
         return [self._hash_sparse(t) for t in texts]
 
+    def encode_colbert(self, texts: list[str]) -> list[list[list[float]]] | None:
+        """Token-level ColBERT multi-vectors for late-interaction rerank.
+        Returns one [n_tokens, dim] matrix per text, or None when the real model
+        is absent (callers must treat None as 'skip ColBERT')."""
+        if not self._real:
+            return None
+        try:
+            with _ENCODE_LOCK:
+                out = self._model.encode(
+                    texts, return_dense=False, return_sparse=False,
+                    return_colbert_vecs=True,
+                    batch_size=self._batch, max_length=self._maxlen,
+                )
+            vecs = out["colbert_vecs"]
+            return [[row.tolist() for row in mat] for mat in vecs]
+        except Exception as e:  # never break retrieval on ColBERT failure
+            log.warning("colbert encode failed (%s); skipping ColBERT tier", e)
+            return None
+
     def encode(self, texts: list[str]) -> tuple[list[list[float]], list[dict[int, float]]]:
         if self._real:
-            out = self._model.encode(
-                texts, return_dense=True, return_sparse=True,
-                batch_size=self._batch, max_length=self._maxlen,
-            )
+            with _ENCODE_LOCK:
+                out = self._model.encode(
+                    texts, return_dense=True, return_sparse=True,
+                    batch_size=self._batch, max_length=self._maxlen,
+                )
             dense = [v.tolist() for v in out["dense_vecs"]]
             sparse = [{int(k): float(v) for k, v in d.items()} for d in out["lexical_weights"]]
             return dense, sparse

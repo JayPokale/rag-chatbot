@@ -12,10 +12,12 @@ or the rewrite looks degenerate, so a throttled tier never breaks follow-ups
 """
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from ..llm.client import get_llm
 from ..logging_utils import get_logger
+from .chitchat import looks_conversational
 
 log = get_logger("condense")
 
@@ -50,14 +52,41 @@ def _format_history(history: list[dict]) -> str:
     return "\n".join(lines)
 
 
+# Reference / elision cues that mean the message leans on prior turns.
+_ELISION = re.compile(
+    r"^\s*(and|also|but|or|then|so|what about|how about|what if|ok|okay)\b", re.I)
+_REFERENCE = re.compile(
+    r"\b(it|its|it'?s|that|this|those|these|they|them|their|there|the same|"
+    r"above|previous|earlier|former|latter|he|she|him|her|his)\b", re.I)
+
+
+def _needs_context(query: str) -> bool:
+    """Decide if THIS message needs prior turns to be understood. Self-contained
+    questions and social messages do not (skip the rewrite + its LLM call);
+    pronoun/elision follow-ups and terse fragments do. Deterministic, no LLM."""
+    q = (query or "").strip()
+    if not q:
+        return False
+    if looks_conversational(q):      # "Hello", "thanks", "ok" — never rewrite
+        return False
+    if _ELISION.search(q) or _REFERENCE.search(q):
+        return True
+    if len(q.split()) <= 4:          # terse follow-up likely elides ("for trucks?")
+        return True
+    return False
+
+
 def condense(query: str, history: Optional[list[dict]]) -> str:
     """Rewrite `query` into a standalone question using `history`.
 
     `history` is the prior turns as `{"role": "user"|"assistant", "content": str}`,
     OLDEST first, NOT including the current `query`. Returns the original query
-    unchanged when there is no history or the rewrite fails.
+    unchanged when there is no history, the message is self-contained, or the
+    rewrite fails.
     """
     if not history:
+        return query
+    if not _needs_context(query):    # self-contained / social — use NO prior context
         return query
     hist = _format_history(history)
     if not hist:

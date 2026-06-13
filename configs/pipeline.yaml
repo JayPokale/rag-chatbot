@@ -9,6 +9,11 @@ retrieval:
   dense_weight: 0.6         # weighted RRF (active)
   sparse_weight: 0.4
   small_to_big: true        # search small chunks, feed parent sections
+  colbert: false            # ColBERT late-interaction rerank tier (bge-m3
+                            #   multi-vector, computed on the fly). Default off
+                            #   until eval-proven. No store change.
+  colbert_candidates: 20    # how many fusion candidates to MaxSim-score
+  colbert_top_n: 30         # pool size handed to the cross-encoder after ColBERT
   graph_hops: 2             # cross-ref expansion depth
   graph_chunks_per_node: 3  # max chunk_ids returned per provision node (4.2)
   hyde: true                # Hypothetical Document Embeddings: LLM writes a statute-
@@ -31,7 +36,12 @@ chunking:
   semantic_fallback: true   # unstructured (no-anchor) bodies split on meaning shifts
   # layout-aware parsing is automatic for PDFs (ingestion.layout): statutes still use
   # the legal regex path, circulars/instructions use detected font/bold headings.
-  # contextual_retrieval is env-gated (CONTEXTUAL_RETRIEVAL=true) — LLM cost at ingest.
+  contextual_retrieval: false  # Anthropic contextual retrieval: 1-line LLM context
+                               #   prepended to each chunk BEFORE embedding. Big recall
+                               #   win; costs 1 small-LLM call per chunk at INGEST
+                               #   (disk-cached by content hash at data/.context_cache.json).
+                               #   Needs a live LLM key at ingest. Re-ingest after enabling.
+                               #   Env CONTEXTUAL_RETRIEVAL=true overrides this knob.
 
 confidence:
   threshold: 0.45           # below → abstain
@@ -76,6 +86,16 @@ verifier:
                                #   (well-grounded answers rarely fail). 0 = always verify.
   nli_threshold: 0.5        # entailment prob below this → claim unsupported (4.4)
   nli_device: cpu           # device for local NLI model; override with RERANK_DEVICE
+  nli_model: ""             # optional model id override; when set, takes priority over
+                            #   models.yaml nli.model. Set a base-size checkpoint for speed,
+                            #   e.g. MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli
+  nli_warm: true            # warm-load NLI model at startup in a daemon thread (off-request)
+  calibrate_rerank: false   # map cross-encoder logits to [0,1] (logistic) so
+                            #   the confidence gate threshold is comparable
+                            #   across queries. Default off until tuned on eval.
+  calibrate_temp: 2.0       # logistic temperature (larger = softer)
+  calibrate_bias: 0.0       # logistic midpoint (set near the rerank score that
+                            #   separates relevant from irrelevant on the eval)
 
 crag:
   enabled: true             # corrective retrieval loop (6.A)
@@ -91,6 +111,22 @@ definition_linking:
   enabled: true             # append §2 definition chunks to generation context (6.B)
   definition_max: 2         # max definition chunks appended per query
 
+api:
+  max_query_chars: 2000    # reject queries longer than this (HTTP 413)
+  max_history_turns: 24    # reject histories longer than this (HTTP 413); 12 exchanges
+
 trace:
   enabled: false            # per-stage JSONL tracing; off in prod (6.K)
+  api_enabled: false        # expose GET /trace/{query_id}; off in prod (404 when false)
+
+controller:
+  enabled: false               # hierarchical Self-Ask controller for multi_hop:
+                               #   bounded retrieve→reason→retrieve loop (replaces
+                               #   single-shot decompose). DEFAULT OFF until a spike
+                               #   proves it beats decompose on provision_recall.
+                               #   Degrades to deep retrieval when no live LLM.
+  max_steps: 3                 # max sub-questions the hierarchical controller
+                               #   may pursue before it must answer or abstain
+  max_grounding_retries: 2     # max times a grounding-fail may bounce back to
+                               #   retrieve before abstaining
 

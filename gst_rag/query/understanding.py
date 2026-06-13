@@ -106,7 +106,20 @@ def _expand(text: str) -> str:
     return re.sub(r"\b[A-Za-z\-]+\b", repl, text)
 
 
+# Range / comparison / change cues. When present, the query asks how the law
+# CHANGED over time, not its state at one date — so pinning a single as-of date
+# wrongly narrows the bitemporal filter. Answer as current (no as-of) instead.
+_RANGE_CUE = re.compile(
+    r"\b(chang(?:e|ed|es|ing)|since|up\s*to|upto|till|until\s+now|to\s+date|"
+    r"history|evolution|amend(?:ed|ment|ments)?|over\s+the\s+years|between|"
+    r"compared|comparison|versus|vs\.?|so\s+far|and\s+now)\b",
+    re.I,
+)
+
+
 def _parse_as_of(text: str) -> Optional[date]:
+    if _RANGE_CUE.search(text):
+        return None  # "rates in 2017 and what changed since" -> range, not point-in-time
     m = _AS_OF.search(text)
     if not m:
         return None

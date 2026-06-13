@@ -17,10 +17,12 @@ class Route(str, Enum):
     multi_hop = "multi_hop"  # cross-referenced conditions -> graph traversal
     provision = "provision"  # interpretation -> hybrid RAG
     procedural = "procedural"  # how-to-file etc -> hybrid RAG (FAQ/circular biased)
+    computation = "computation"  # numeric calc (interest/late fee) -> deterministic engine
+    chitchat = "chitchat"    # greeting / thanks / meta -> direct reply, no retrieval
 
 
 _RATE_HINTS = re.compile(
-    r"\b(rate|how much|percentage|percent|%|gst on|tax on|hsn|sac|slab)\b", re.I
+    r"\b(rates?|how much|percentage|percent|%|gst on|tax on|hsn|sac|slabs?)\b", re.I
 )
 _PROC_HINTS = re.compile(
     r"\b(how to|file|return|due date|deadline|register|registration|procedure|form\s*gstr)\b",
@@ -57,6 +59,16 @@ def is_multi_hop(qa: QueryAnalysis) -> bool:
 
 
 def route(qa: QueryAnalysis) -> Route:
+    # conversational / non-legal messages ("hello", "thanks", "who are you")
+    # short-circuit before any legal routing — they need no corpus.
+    from .chitchat import is_chitchat
+    if is_chitchat(qa.raw):
+        return Route.chitchat
+    # numeric calc (interest u/s 50, late fee u/s 47) -> deterministic engine. Checked
+    # before rate/provision: "interest on 1 lakh for 30 days" is a calculation, not a lookup.
+    from ..compute.route import looks_computational
+    if looks_computational(qa):
+        return Route.computation
     q = qa.raw.lower()
     # rate/HSN: explicit HSN code or rate language and no deep interpretation cue
     if qa.hsn_codes or (_RATE_HINTS.search(q) and "treatment" not in q):

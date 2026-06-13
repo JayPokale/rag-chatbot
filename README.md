@@ -22,6 +22,7 @@ GST isn't one retrieval problem — it's three. The pipeline **routes each query
 | 🔎 **Provision / interpret** | Hybrid RAG (dense + sparse) |
 | 🔢 **Rate / HSN lookup** | Text-to-SQL (exact, bitemporal) |
 | 🔗 **Multi-hop / cross-ref** | Graph traversal |
+| 💬 **Chitchat / meta** | Direct reply (no retrieval) — greetings, "who are you", thanks |
 
 On top of routing: **bitemporal law** (what was valid *then* vs *now*), **small-to-big** retrieval,
 **weighted RRF fusion**, **cross-encoder rerank**, a **CRAG corrective-retrieval loop** (grade → rewrite → re-retrieve),
@@ -40,7 +41,7 @@ notification goes live on the next query with zero retraining.
 | **LLM** | Llama-3.3-70B — Groq free tier (primary) → OpenRouter `:free` (fallback) → self-host vLLM |
 | **Embeddings** | `BAAI/bge-m3` — dense **+** sparse, multilingual |
 | **Reranker** | `BAAI/bge-reranker-v2-m3` — cross-encoder (batched) |
-| **NLI verifier** | `MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli` — local, zero API cost |
+| **NLI verifier** | `MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli` — local, zero API cost; warm-loaded at API startup in daemon thread (model ID overridable via `configs/pipeline.yaml`) |
 | **Vector DB** | Qdrant — hybrid, embedded-file or server (INT8 quantization) |
 | **Rates DB** | Postgres — bitemporal rate/HSN table (in-memory fallback) |
 | **Graph** | Neo4j / Memgraph — cross-reference graph |
@@ -65,10 +66,13 @@ flowchart TD
     AMBIG -->|fork detected| CLR["🙋 Clarify route<br/>ask ONE question<br/>quick-reply chips"]
     CLR -.answer.-> U
 
-    AMBIG -->|clear| R{"🧭 Router<br/>provision · rate · multi-hop<br/>procedural · computation · cached"}
+    AMBIG -->|clear| R{"🧭 Router<br/>provision · rate · multi-hop<br/>procedural · computation · cached · chitchat"}
 
     R -->|repeat query| C[("⚡ Semantic cache<br/>Redis · cosine + meta-match<br/>route/sections/as-of")]
     C --> ANS
+
+    R -->|chitchat / meta| CHAT["💬 Chitchat<br/>direct reply · no retrieval<br/>greetings · who are you · thanks"]
+    CHAT --> ANS
 
     R -->|rate / HSN| SQL["🔢 Text-to-SQL<br/>bitemporal Postgres<br/>auto-extracted rate tables"]
 
@@ -135,7 +139,8 @@ QUERY → MULTI-TURN CONDENSE → SECURITY GATE
                 │                                  └─ weak  → REWRITE → re-retrieve
                 ├─ rate/HSN  → TEXT-TO-SQL (bitemporal Postgres)
                 ├─ multi-hop → DECOMPOSE → GRAPH TRAVERSAL + HYBRID RETRIEVE
-                └─ cached    → SEMANTIC CACHE (cosine + meta-match)
+                ├─ cached    → SEMANTIC CACHE (cosine + meta-match)
+                └─ chitchat → DIRECT REPLY (no retrieval — greetings / meta)
       → CONFIDENCE GATE (weak → ABSTAIN / human handoff)
       → NLI VERIFIER (DeBERTa-v3, claim-level entailment, local)
       → LLM VERIFIER → [DEBATE escalation]
@@ -145,6 +150,85 @@ QUERY → MULTI-TURN CONDENSE → SECURITY GATE
 ```
 
 </details>
+
+---
+
+## 🎯 Target architecture (v2)
+
+The converged design the pipeline is being refactored toward (`future_scope.txt` §I). It
+collapses the per-route retrieval stacks into **one budget-scaled shared core**, replaces
+single-shot decompose with a **bounded hierarchical controller** (retrieve → reason → retrieve,
+halting on a `QueryBudget`), and adds a **POL freshness/policy gate** for bitemporal correctness.
+
+**Shipped:** shared retrieval core (`retrieve(query, flt, budget, *, deep)`) · hierarchical
+Self-Ask controller (bounded by `QueryBudget`) · ColBERT late-interaction tier · reranker
+calibration · **security gate (prompt-injection scan + PII redaction)** · **deterministic
+computation engine (interest §50 · late fee §47 · ITC reversal Rule 42)** · **POL gate
+(policy + bitemporal freshness + citation coverage)** · model-health gate + eval preflight.
+The controller, ColBERT, and calibration ship **dormant (default-off)** — flip on after a
+spike/eval proves each wins; security/computation/POL are **active by default** (deterministic,
+safe).
+**Roadmap:** amendment-graph (supersede edges) · RAPTOR summary-first · ambiguity→clarify ·
+layout/table-aware parsing · observability/SLO · feedback→retrain loop.
+
+```mermaid
+flowchart TD
+    Q([User query + history]) --> MT[Multi-turn condense]
+    MT --> SEC[Security gate: input injection scan + PII redaction]
+    SEC --> U[Understand: normalize, classify, entities, expand, as-of]
+
+    U --> A{Ambiguity?}
+    A -->|yes| CLR[Ask one clarifying question] --> MT
+    A -->|no| R{Router + complexity + intent}
+
+    R -->|chitchat| CHAT[Direct reply] --> POST
+    R -->|repeat| C[Semantic cache hit] --> POL
+    R -->|rate / HSN| SQL[Structured rate lookup] --> POL
+    R -->|computation| COMP[Deterministic computation engine] --> POL
+    R -->|global intent| RAP[RAPTOR summary-first retrieve] --> READ
+    R -->|simple / procedural| FAST[Fast single-pass]
+    R -->|multi-hop / cross-ref| CTRL[Hierarchical controller]
+
+    subgraph CORE[Shared retrieval core - budget-scaled]
+        DEFN[Definition inject] --> HYDE[Multi-HyDE expand]
+        HYDE --> HYB[Hybrid retrieve: dense + sparse]
+        HYB --> COL[ColBERT late-interaction rerank]
+        COL --> GEX[Graph + RAPTOR expand]
+        GEX --> RR[Cross-encoder rerank + MMR]
+        RR --> READ[Read evidence + note gaps]
+    end
+
+    FAST --> DEFN
+    CTRL --> SUB[Pick next sub-question, step++]
+    SUB --> DEFN
+
+    READ --> EVID[(Evidence memory)]
+    EVID --> NEED{Enough grounded evidence?}
+    NEED -->|yes| SYN[Synthesize grounded answer]
+    NEED -->|ambiguous fork| CLR
+    NEED -->|no| BUD{Steps / budget left?}
+    BUD -->|yes| CTRL
+    BUD -->|no| PART{Usable evidence?}
+    PART -->|yes| SYN
+    PART -->|no| AB[Abstain / human handoff]
+
+    SYN --> VFY{Confidence + NLI verify + debate}
+    VFY -->|weak| AB
+    VFY -->|grounding fail, retries left| CTRL
+    VFY -->|grounding fail, no retries| AB
+    VFY -->|ok| POL[Policy + freshness + citation coverage]
+
+    POL -->|stale / policy fail| AB
+    POL -->|ok| CITE[Citation resolver + amendment provenance + output scan]
+    CITE --> POST[Answer + citations + confidence + route badge]
+    AB --> POST
+
+    POST --> OBS[Observability + audit log + latency/SLO metrics]
+    OBS --> FB[Feedback: hard-neg mining + retrain + eval gate]
+    FB -.improve retrieval.-> HYB
+    FB -.improve rerank.-> RR
+    FB -.improve controller.-> CTRL
+```
 
 ---
 
@@ -216,6 +300,17 @@ graph from the vectors at startup (`_bootstrap_graph`) so multi-hop still works.
 redis: connected|memory, neo4j: connected|memory}`, plus `graph_provisions` and
 `cache_search: redisearch|scan|memory`.
 
+It also reports a **`models`** block exposing real-vs-fallback status:
+`{embedder: real|hash, reranker: ready|absent|unprobed, nli: ready|absent|unprobed,
+store_backend: server|embedded|memory}`. The embedder + store are reported cheaply;
+`GET /health?deep=true` additionally force-loads and probes the reranker and NLI.
+This surfaces the **silent hash-fallback** (if `FlagEmbedding`/torch are absent the
+embedder returns deterministic md5 vectors and retrieval is meaningless — `embedder:
+hash` makes that visible instead of hidden behind a "healthy" status). Set
+`REQUIRE_REAL_MODELS=true` to make the API **refuse to boot degraded** — startup
+raises if any model is in fallback or the store is in-memory. Default off, so
+offline tests + demos are unaffected.
+
 ---
 
 ## 💬 Web UI
@@ -236,6 +331,11 @@ make app                   # production: build static + serve from one process (
 source links · **AI-cleaned "View section"** panel (LLM tidies OCR-garbled provisions on demand) ·
 abstention / debate / grounding-verifier flags · multi-chat sidebar · 👍/👎 feedback.
 
+**Generation UX:**
+- **Animated thinking trail** — while the backend processes, a live `ActivityTrail` streams real pipeline events ("Identified §16", "Found 6 passages", "Verifying…") with step-in / shimmer / pulse-ring CSS animations; trail vanishes and the full answer appears at once when done (no partial token drip)
+- **Type while busy** — composer textarea stays editable; send is blocked until generation completes; placeholder shows "Type your next question…"
+- **Stop button** — replaces Send while generating; aborts the stream via `AbortController`, drops the in-progress draft cleanly (whole answer or nothing), frees the composer for a new query immediately
+
 ---
 
 ## 🌳 Project layout
@@ -244,6 +344,7 @@ abstention / debate / grounding-verifier flags · multi-chat sidebar · 👍/�
 rag-chatbot/
 ├── gst_rag/                     # ── core package ──
 │   ├── config.py · schema.py    # settings + bitemporal metadata / chunk models
+│   ├── health.py               # model/store realness report + opt-in fail-loud guard
 │   ├── pipeline.py              # wires the whole query path
 │   ├── ingestion/
 │   │   ├── crawler.py           # walk local / remote sources
@@ -263,12 +364,25 @@ rag-chatbot/
 │   ├── vectorstore/qdrant_store.py
 │   ├── query/
 │   │   ├── understanding.py     # normalize · classify · acronym/Hinglish expand
-│   │   ├── router.py            # route → provision / rate / multi-hop / cached
+│   │   ├── condense.py          # multi-turn follow-up → standalone query
+│   │   ├── security.py          # SEC gate: prompt-injection scan + PII redaction
+│   │   ├── router.py            # route → provision/rate/multi-hop/computation/chitchat
+│   │   ├── chitchat.py          # direct reply for greetings / meta / thanks (no retrieval)
 │   │   ├── decompose.py         # multi-hop sub-query planner
+│   │   ├── controller.py        # hierarchical Self-Ask controller (bounded loop)
+│   │   ├── budget.py            # per-query step/retry budget (bounds the controller)
 │   │   └── definitions.py       # §2 term extraction + lookup (6.B)
+│   ├── compute/                 # deterministic GST calculators (interest/late-fee/reversal)
+│   │   ├── engine.py            # pure formulae: §50 interest · §47 late fee · Rule 42
+│   │   └── route.py             # detect calc intent + extract operands (abstain if unsure)
+│   ├── verify/
+│   │   └── pol.py               # POL gate: policy + bitemporal freshness + citation coverage
 │   ├── retrieval/
+│   │   ├── core.py             # shared retrieval core: retrieve(…, deep) — fast + multi_hop
 │   │   ├── hybrid.py            # dense + sparse + weighted RRF fusion
 │   │   ├── reranker.py          # cross-encoder + section-aware boost (batched)
+│   │   ├── colbert.py           # ColBERT late-interaction MaxSim tier (on-the-fly)
+│   │   ├── calibration.py       # logistic calibration of rerank logits → [0,1]
 │   │   ├── grader.py            # CRAG quality grader: strong|weak (6.A)
 │   │   └── small_to_big.py     # expand hit → parent section
 │   ├── rates/                   # bitemporal Postgres + text-to-SQL
@@ -290,7 +404,7 @@ rag-chatbot/
 ├── frontend/                    # ── React + Vite + Tailwind v4 chat UI ──
 │   └── src/
 │       ├── components/          # Sidebar · Home · Composer · AnswerCard
-│       │   │                    #   Thinking · DocumentViewer
+│       │   │                    #   Thinking · ActivityTrail · DocumentViewer
 │       │   └── ui/badge.tsx     # the one kept primitive
 │       ├── lib/                 # api.ts · chats.ts · utils.ts
 │       └── App.tsx · main.tsx
@@ -299,7 +413,7 @@ rag-chatbot/
 ├── data/         raw/ (source PDFs) · rates_seed.json
 ├── scripts/      ingest · init_db · eval · demo_query · remove_doc
 ├── tests/
-│   ├── eval/golden.yaml         # 150-item GST golden set (93 tests pass offline)
+│   ├── eval/golden.yaml         # 150-item GST golden set (125 tests pass offline (Cycle 2))
 │   └── test_*.py                # grader · cache · graph · RRF · NLI · pipeline
 ├── docker/       docker-compose.yml · Dockerfile
 └── Makefile
@@ -333,6 +447,142 @@ new notification → crawler detects → parse → metadata + bitemporal dates
 ```
 
 The old version is flagged `is_active=false` and **kept** — so "as of date X" queries still answer correctly.
+
+To enable contextual retrieval (Anthropic method — prepends a 1-line LLM context to each chunk before embedding for better recall), set `chunking.contextual_retrieval: true` in `configs/pipeline.yaml` (or `CONTEXTUAL_RETRIEVAL=true`) and re-ingest with a live LLM key; context is cached at `data/.context_cache.json` so 429 retries are free.
+
+---
+
+## 🔬 Eval harness
+
+```bash
+# Basic run (all 150 items):
+.venv/bin/python scripts/eval.py
+
+# Free-tier recommended: pace queries to avoid self-inflicted 429s:
+.venv/bin/python scripts/eval.py --pace 2
+
+# Force a baseline even from a degraded run (use sparingly):
+.venv/bin/python scripts/eval.py --force-baseline
+
+# Abort (exit 3) if the retrieval substrate is degraded (hash embedder / empty store):
+.venv/bin/python scripts/eval.py --require-real
+```
+
+**Preflight** — printed before any query runs. It reports the truth of the retrieval
+substrate so a meaningless run can't masquerade as a real one:
+
+```
+[eval] preflight:
+        embedder       = real
+        reranker       = ready
+        nli            = ready
+        store_backend  = embedded
+        indexed_chunks = 3302
+```
+
+A `hash` embedder or `indexed_chunks = 0` makes `retrieval_hit@k` meaningless (random
+vectors / nothing indexed) — the preflight flags it loudly, the report records it, and
+`--require-real` turns it into a non-zero exit so CI can't pass on garbage. This guards
+the failure mode where every query MISSes at `hit@k = 0` yet the verdict reads "healthy".
+
+**Run health** — printed after every run:
+
+```
+=== RUN HEALTH ===
+stub_rate       0.000  (0/150)
+judge_attempts  150 / returned 148  →  failure_rate 0.013
+verdict: healthy
+```
+
+If `judge_failure_rate > 0.20` or `stub_rate > 0.10`, the harness **refuses to write the baseline** and exits with code 2. Re-run when the LLM tier is healthy, or pass `--force-baseline` to override (warning still printed). On a regression check (not baseline-setting), it prints a warning but does not block.
+
+The 150-item eval is owner-triggered — stop the API first (embedded Qdrant is single-writer), then run with `--pace 2`.
+
+---
+
+## 📥 Resumable ingest (100k readiness)
+
+```bash
+# Normal ingest (resumes from .ingest_manifest.json):
+.venv/bin/python scripts/ingest.py
+
+# Ingest specific path:
+.venv/bin/python scripts/ingest.py data/raw/
+
+# Start fresh (ignore prior manifest):
+.venv/bin/python scripts/ingest.py --no-resume
+
+# Re-try previously failed docs:
+.venv/bin/python scripts/ingest.py --retry-failed
+```
+
+Each document is processed in an isolated `try/except` — one malformed PDF costs one document, not the whole run. Progress is written atomically to `data/.ingest_manifest.json` after each doc; a crash at doc 80,000 resumes from 80,001. Failed docs are recorded in `data/ingest_failures.json` for inspection.
+
+---
+
+## ⚙️ API configuration
+
+Single-worker rule: embedded Qdrant is **single-writer**. Run one uvicorn worker (the default). Extra workers each open the embedded store independently; losers fall back to an in-memory store and lose all indexed data. Qdrant server mode lifts this constraint.
+
+`configs/pipeline.yaml` exposes:
+
+```yaml
+api:
+  max_query_chars: 2000    # queries longer than this are rejected with HTTP 413
+  max_history_turns: 24    # histories longer than this are rejected with HTTP 413
+
+trace:
+  enabled: false           # per-stage JSONL tracing (gates writing)
+  api_enabled: false       # expose GET /trace/{query_id}; off in prod (returns 404)
+```
+
+`/trace` returns 404 when `api_enabled` is false — the endpoint is not advertised in production.
+
+---
+
+## 🎛️ Retrieval tuning (advanced — default-off, eval-gated)
+
+These knobs in `configs/pipeline.yaml` are **off by default** and meant to be flipped on
+only when an eval run proves a `hit@k` / `provision_recall@k` win. Each is a safe no-op when
+disabled or when the real model is absent.
+
+| Knob | What it does | Cost |
+|------|--------------|------|
+| `chunking.contextual_retrieval` | Anthropic method: a 1-line LLM context prepended to each chunk **before embedding** (big recall win on bare clauses) | 1 small-LLM call/chunk at **ingest** (disk-cached); re-ingest to apply |
+| `retrieval.colbert` | **ColBERT late-interaction** rerank tier — re-orders the fusion pool by token-level MaxSim using bge-m3's multi-vectors (already computed in the same forward pass, otherwise discarded), computed **on the fly** for the top candidates (no store change) | per-query compute on `colbert_candidates` (default 20) |
+| `verifier.calibrate_rerank` | Maps raw cross-encoder logits to a calibrated `[0,1]` via logistic squashing (`calibrate_temp` / `calibrate_bias`) so the confidence-gate threshold means the same thing across queries; order-preserving | none (pure math) |
+| `controller.max_steps` / `max_grounding_retries` | Per-query compute budget that **bounds** the (future) hierarchical controller's sub-question + grounding-retry loops so they halt → abstain instead of looping | none until the controller lands |
+
+> ColBERT + calibration leave ranking **identical** when their flags are off — they ship dormant
+> until an eval delta justifies enabling them.
+
+**Where the new stages sit** (Wave 1 additions marked 🆕):
+
+```mermaid
+flowchart TD
+    BOOT(["API startup"]) --> GUARD{"🔒 enforce_real_models<br/>REQUIRE_REAL_MODELS?"}
+    GUARD -->|on + any model degraded| FAIL["🛑 refuse to boot<br/>(prod safety)"]
+    GUARD -->|off / all real| LIVE["✅ serve · /health exposes<br/>models: embedder/reranker/nli"]
+
+    Q(["Query"]) --> HYDE["🔮 HyDE augment"]
+    HYDE --> HR["🔎 Hybrid retrieve<br/>dense + sparse · weighted RRF"]
+    HR --> CB["🆕 ColBERT MaxSim tier<br/>late-interaction · on-the-fly<br/>gate: retrieval.colbert"]
+    CB --> RR["🎯 Cross-encoder rerank<br/>section + authority boost"]
+    RR --> CAL["🆕 Calibration<br/>logits → 0..1 logistic<br/>gate: verifier.calibrate_rerank"]
+    CAL --> S2B["🔭 Small-to-big → parent section"]
+    S2B --> GATE{"🚦 Confidence gate<br/>calibrated threshold"}
+    GATE -->|weak| AB["🛑 Abstain → human handoff"]
+    GATE -->|ok| GEN["✍️ Generate + cite"]
+
+    BUD["🆕 QueryBudget<br/>max_steps · max_grounding_retries"] -.bounds future controller.-> HR
+
+    classDef new fill:#fde68a,stroke:#b45309,color:#000;
+    class CB,CAL,BUD new;
+```
+
+> The eval harness mirrors this path **LLM-free** and now runs a **preflight** first
+> (`embedder/reranker/nli/store/indexed_chunks`) so a degraded substrate can't report a
+> false `hit@k`. `--require-real` turns a degraded substrate into a non-zero exit.
 
 ---
 

@@ -1,4 +1,5 @@
 """End-to-end smoke test on in-memory backends (no infra, no live LLM)."""
+import pytest
 from gst_rag.ingestion import ingest_path
 from gst_rag.config import DATA_DIR
 from gst_rag.pipeline import answer_query
@@ -16,6 +17,8 @@ def test_ingest_and_query():
 
 
 def test_rate_query_exact():
+    if not (DATA_DIR / "rates_seed.json").exists():
+        pytest.skip("rates_seed.json not present — rate-exactness test skipped")
     from gst_rag.rates.db import get_rates_db
     from gst_rag.schema import RateRow
     import json

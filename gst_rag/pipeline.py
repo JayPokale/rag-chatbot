@@ -14,12 +14,52 @@ from .llm.verifier import verify
 from .logging_utils import audit, get_logger, trace
 from .query import route, understand
 from .query.condense import condense
-from .query.decompose import decompose
 from .query.router import Route
 from .schema import Answer
 from .citations import resolve_citations
 
 log = get_logger("pipeline")
+
+_ROUTE_STATUS = {
+    "provision":  "Looking up the relevant provisions",
+    "procedural": "Finding the procedure",
+    "rate":       "Looking up the official rate",
+    "multi_hop":  "Connecting multiple provisions",
+}
+
+# Short, human provision labels for the live activity trail (no LLM, no I/O).
+import re as _re
+_SEC_PATH = _re.compile(r"\b(?:Section|Sec\.?)\s*([0-9]+[A-Za-z()0-9]*)", _re.I)
+_RULE_PATH = _re.compile(r"\bRule\s*([0-9]+[A-Za-z()0-9]*)", _re.I)
+
+
+def _provision_label(chunk) -> str:
+    """A short, honest label for one retrieved chunk — e.g. "§16", "Rule 42",
+    or the document title. Derived purely from existing chunk metadata."""
+    path = chunk.parent_section_path or ""
+    m = _SEC_PATH.search(path)
+    if m:
+        return f"§{m.group(1)}"
+    m = _RULE_PATH.search(path)
+    if m:
+        return f"Rule {m.group(1)}"
+    sn = getattr(chunk.meta, "section_number", None)
+    if sn:
+        return f"§{sn}"
+    title = (getattr(chunk.meta, "title", "") or "").strip()
+    return (title[:48] + "…") if len(title) > 48 else (title or "source")
+
+
+def _provision_items(hits, limit: int = 4) -> list[str]:
+    """Up to `limit` distinct provision labels from the retrieved hits, in order."""
+    items: list[str] = []
+    for h in hits:
+        lbl = _provision_label(h.chunk)
+        if lbl and lbl not in items:
+            items.append(lbl)
+        if len(items) >= limit:
+            break
+    return items
 
 
 def _cache_meta(qa, route_str: str) -> dict:
@@ -36,6 +76,43 @@ def _is_stub(text: str) -> bool:
     """The LLM client returns this marker when no provider answered (all throttled
     / offline). Verifying or debating a stub just burns more throttled calls."""
     return text.lstrip().startswith("[STUB ANSWER")
+
+
+# The model declining because the RETRIEVED SOURCES don't cover the question —
+# distinct from a legal negative ("ITC is NOT available for X"). Targets phrases
+# about the context/source lacking info, so a real negative answer is not caught.
+_INSUFFICIENT = _re.compile(
+    # (a) "the context/sources ... do(es) not mention/contain/cover ..."
+    r"(?:context|information|sources?|passages?|provided\s+(?:text|material|context))"
+    r"[^.]{0,50}?\b(?:do(?:es)?\s+not|don'?t|doesn'?t)\s+"
+    r"(?:mention|contain|specify|reference|include|address|provide|cover|discuss|indicate)"
+    # (b) "(it is) not possible / unable / cannot to determine/find/answer ..." (a
+    #     decline to answer — the verbs are about answering, not legal acts)
+    r"|\b(?:not\s+possible|unable|cannot|can'?t)\s+to\s+"
+    r"(?:determine|find|answer|conclude|ascertain|tell|provide\s+an?\s+answer)"
+    # (c) "no information/mention/details about/on/regarding ..."
+    r"|\bno\s+(?:information|mention|reference|details?|data)\s+"
+    r"(?:is\s+\w+\s+)?(?:about|on|regarding|of)\b",
+    _re.I,
+)
+
+
+def _looks_insufficient(text: str) -> bool:
+    """True when the answer is a 'the sources don't cover this' non-answer, so it
+    should become a clean scoped abstain rather than a verbose decline that cites
+    irrelevant provisions."""
+    return bool(text) and bool(_INSUFFICIENT.search(text))
+
+
+def _reranked() -> bool:
+    """True when a real cross-encoder is loaded, so retrieval scores are absolute
+    relevance (not raw RRF). Tells the confidence gate which regime to use, removing
+    the HyDE-driven flap. Cheap: the reranker is already loaded by retrieval time."""
+    try:
+        from .retrieval.reranker import ready
+        return ready()
+    except Exception:
+        return False
 
 
 def _verify_maybe(text: str, ctx: str, confidence: float) -> dict:
@@ -57,93 +134,29 @@ def _verify_maybe(text: str, ctx: str, confidence: float) -> dict:
     return verify(text, ctx)
 
 
-def _diversify(hits, max_per: int = 2, limit: int = 6):
-    """Cap hits per provision so a multi_hop answer spans every named provision rather
-    than repeating the dominant one. `hits` must already be relevance-sorted; the first
-    (best) `max_per` of each provision are kept, in order, up to `limit`."""
-    from .graph import provision_key
-
-    out, seen = [], {}
-    for h in hits:
-        k = provision_key(h.chunk)
-        if seen.get(k, 0) < max_per:
-            out.append(h)
-            seen[k] = seen.get(k, 0) + 1
-        if len(out) >= limit:
-            break
-    return out
-
 
 def _retrieve_for_route(qa, r: Route):
-    """Return (hits, route_name). Imports are local to keep startup light."""
-    from .retrieval import expand_to_parents, hybrid_retrieve, rerank
-    from .retrieval.hyde import augment_query
+    """Return (hits, route_name). Routes through the shared retrieval core:
+    multi_hop -> deep=True (cross-ref expansion); provision/procedural -> deep=False."""
+    from .retrieval.core import retrieve
     from .vectorstore.qdrant_store import active_filter
 
-    cfg = get_settings()
     flt = active_filter(
         as_of=qa.as_of,
         doc_types=(["faq", "circular", "act", "rule"] if r == Route.procedural else None),
     )
-    # rerank on the SAME HyDE-augmented text as retrieval: the cross-encoder + the
-    # section boost then see the statutory wording ("section 17(5)", "blocked credit"),
-    # not just the paraphrased query. Cached -> no extra LLM call.
-    rerank_q = augment_query(qa.normalized)
 
     if r == Route.multi_hop:
-        # decompose -> retrieve+rerank EACH sub-query -> name-fetch -> graph-expand -> diversify.
-        from .graph import canon_ref, get_graph, provision_key
-        from .retrieval.reranker import rerank_batched
-        from .vectorstore import get_store
+        # Hierarchical Self-Ask controller when enabled (bounded retrieve→reason→
+        # retrieve); else the deterministic single-shot deep retrieval. The controller
+        # degrades to deep retrieval internally when no live LLM, so this is safe.
+        from .query.controller import controller_retrieve, enabled as _ctrl_on
+        if _ctrl_on():
+            return controller_retrieve(qa, flt), "multi_hop"
+        return retrieve(qa.normalized, flt, deep=True, qa=qa), "multi_hop"
 
-        top_n = cfg.p("retrieval", "rerank_top_n", default=6)
-        # Rerank each sub-query on ITS OWN pool and keep its best few. Doing one global
-        # rerank instead lets the most-retrieved provision (e.g. Rule 42) fill every
-        # slot and starves the others — the bug that returned 6 Rule-42 chunks (then
-        # collapsed to 1 by parent dedup) for the §16/Rule42/§17 query.
-        subs = list(decompose(qa))
-        # 4.8: build retrieval pools for all sub-queries first, then batch-rerank once
-        sub_pairs: list[tuple[str, list]] = []
-        for sub in subs:
-            sub_hits = hybrid_retrieve(sub, flt)
-            sub_pairs.append((augment_query(sub), sub_hits))
-        sub_ranked_lists = rerank_batched(sub_pairs, top_n_per_sub=3)
-        sub_tops, picked = [], {}
-        for ranked_sub in sub_ranked_lists:
-            sub_tops.append(ranked_sub)
-            for h in ranked_sub:
-                picked.setdefault(h.chunk.chunk_id, h)
-        graph = get_graph()
-        # GUARANTEE every explicitly named provision is covered: fetch its chunk straight
-        # from the graph node map. A weak 2-word sub-query ("section 16") otherwise
-        # retrieves Rule 16 / noise, and HyDE can't rescue it while throttled.
-        named = [canon_ref(f"section {s}") for s in qa.sections]
-        named += [canon_ref(f"rule {r2}") for r2 in qa.rules]
-        named_ids = [c for c in graph.chunk_ids_for(named) if c not in picked]
-        for nh in get_store().get_by_ids(named_ids):
-            picked.setdefault(nh.chunk.chunk_id, nh)
-        # graph expansion: from each named/seed provision, pull cross-referenced chunks
-        # (now real provision nodes, post _node_key fix) into the candidate set.
-        seeds = list({provision_key(h.chunk) for lst in sub_tops for h in lst[:2]} | set(named))
-        hops = cfg.p("retrieval", "graph_hops", default=2)
-        new_ids = [cid for cid in graph.neighbors(seeds, hops=hops) if cid not in picked]
-        for nh in get_store().get_by_ids(new_ids[:20]):
-            picked.setdefault(nh.chunk.chunk_id, nh)
-        # final rerank against the FULL query, then cap per provision so the answer
-        # spans every named provision instead of repeating the dominant one.
-        ranked = rerank(rerank_q, list(picked.values()),
-                        top_n=cfg.p("retrieval", "rerank_candidates", default=20))
-        final = _diversify(expand_to_parents(ranked), max_per=2, limit=max(top_n, len(sub_tops)))
-        return final, "multi_hop"
-
-    # provision / procedural -> standard hybrid
-    hits = hybrid_retrieve(qa.normalized, flt)
-    ranked = rerank(qa.normalized, hits)
-    expanded = expand_to_parents(ranked)
-    if cfg.p("retrieval", "diversify_standard", default=True):
-        top_n = cfg.p("retrieval", "rerank_top_n", default=6)
-        expanded = _diversify(expanded, max_per=3, limit=top_n)
-    return expanded, r.value
+    # provision / procedural -> standard single-pass hybrid
+    return retrieve(qa.normalized, flt, deep=False), r.value
 
 
 def _append_definitions(hits: list, qa) -> list:
@@ -174,12 +187,12 @@ def _append_definitions(hits: list, qa) -> list:
         return hits  # never break the pipeline on definition errors
 
 
-def _crag_loop(hits: list, qa, r: Route, route_name: str) -> list:
-    """Corrective retrieval loop (6.A). Returns improved hits or the originals.
+def _crag_loop(hits: list, qa, r: Route, route_name: str) -> tuple[list, bool]:
+    """Corrective retrieval loop (6.A). Returns (hits, corrected).
 
-    Runs at most crag.max_iters correction passes. Each pass tries the next
-    rewrite strategy. Tracks tried rewrites to avoid exact repeats.
-    Strong on the first check → returns immediately with zero extra cost.
+    corrected=True when at least one correction iteration ran (regardless of
+    whether it improved the result). corrected=False when the first grade was
+    already "strong" (zero extra cost) or CRAG is disabled.
     """
     from .retrieval import expand_to_parents, hybrid_retrieve, rerank
     from .retrieval.grader import grade
@@ -188,13 +201,14 @@ def _crag_loop(hits: list, qa, r: Route, route_name: str) -> list:
 
     cfg = get_settings()
     if not cfg.p("crag", "enabled", default=True):
-        return hits
+        return hits, False
 
     if grade(hits, qa) == "strong":
-        return hits
+        return hits, False
 
     max_iters = int(cfg.p("crag", "max_iters", default=2))
     tried: set[str] = set()
+    corrected = False
     # Standard filter (keep as_of for bitemporal correctness; NEVER widen it)
     flt_std = active_filter(
         as_of=qa.as_of,
@@ -205,6 +219,7 @@ def _crag_loop(hits: list, qa, r: Route, route_name: str) -> list:
     strategies = ["rewrite_abbrev", "relax_types", "hyde_variant"]
 
     for _iter in range(max_iters):
+        corrected = True  # entering even one iteration = we attempted correction
         strat = strategies[_iter % len(strategies)] if _iter < len(strategies) else None
         if strat is None:
             break
@@ -242,7 +257,7 @@ def _crag_loop(hits: list, qa, r: Route, route_name: str) -> list:
             new_expanded = expand_to_parents(new_ranked)
             if new_expanded and grade(new_expanded, qa) == "strong":
                 log.debug("CRAG iter %d strategy=%s improved retrieval", _iter + 1, strat)
-                return new_expanded
+                return new_expanded, True
             # merge: take best from both pools
             if new_expanded:
                 seen = {h.chunk.chunk_id for h in hits}
@@ -250,7 +265,7 @@ def _crag_loop(hits: list, qa, r: Route, route_name: str) -> list:
         except Exception as e:
             log.debug("CRAG iter %d strategy=%s error: %s", _iter + 1, strat, e)
 
-    return hits
+    return hits, corrected
 
 
 def answer_query(query: str, history: list[dict] | None = None) -> Answer:
@@ -259,10 +274,16 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     query_id = str(uuid.uuid4())
     t0 = __import__("time").perf_counter
 
+    # security gate (v2 SEC): strip prompt-injection directives + redact PII BEFORE
+    # the text reaches condense / the LLM. The user's original `query` is kept for
+    # display; everything downstream runs on the sanitised text.
+    from .query.security import scan_input
+    clean_query, sec = scan_input(query)
+
     # multi-turn: resolve a follow-up into a standalone question before the
     # (stateless) pipeline runs. No-op + zero LLM cost when history is empty.
     _ts = t0()
-    standalone = condense(query, history)
+    standalone = condense(clean_query, history)
     trace(query_id, "condense", ms=round((t0() - _ts) * 1000, 1), standalone=standalone)
 
     _ts = t0()
@@ -273,6 +294,15 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     _ts = t0()
     r = route(qa)
     trace(query_id, "route", ms=round((t0() - _ts) * 1000, 1), route=r.value)
+
+    # --- chitchat: greeting / thanks / meta — reply directly, no retrieval ---
+    if r == Route.chitchat:
+        from .query.chitchat import chitchat_reply
+        text = chitchat_reply(standalone, history)
+        ans = Answer(query=query, route="chitchat", text=text,
+                     confidence=1.0, abstained=False, disclaimer="")
+        audit(query, {"route": "chitchat"})
+        return ans
 
     # --- cache ---
     if s.cache_enabled:
@@ -295,16 +325,28 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         _maybe_cache(ans, qa)
         return ans
 
+    # --- computation route: deterministic engine (interest/late fee), exact ---
+    if r == Route.computation:
+        from .compute import answer_computation
+
+        ans = answer_computation(qa)
+        if ans is not None:
+            ans.query = query  # keep the user's original text for display
+            audit(query, {"route": "computation", "confidence": ans.confidence})
+            return ans
+        # operands not confidently extractable -> fall back to provision retrieval
+        r = Route.provision
+
     # --- retrieval routes ---
     _ts = t0()
     hits, route_name = _retrieve_for_route(qa, r)
-    hits = _crag_loop(hits, qa, r, route_name)
+    hits, _ = _crag_loop(hits, qa, r, route_name)
     trace(query_id, "retrieve", ms=round((t0() - _ts) * 1000, 1),
           route=route_name, n_hits=len(hits),
           top_scores=[round(h.score, 4) for h in hits[:5]])
 
     _ts = t0()
-    confidence = score_confidence(hits)
+    confidence = score_confidence(hits, reranked=_reranked())
     trace(query_id, "gate", ms=round((t0() - _ts) * 1000, 1), confidence=confidence,
           abstained=bool(not hits or should_abstain(confidence)))
 
@@ -327,6 +369,23 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     trace(query_id, "generate", ms=round((t0() - _ts) * 1000, 1),
           tokens=len(text.split()))
 
+    # If the model declined because the retrieved sources don't cover the question,
+    # return a clean scoped abstain instead of a verbose non-answer with irrelevant
+    # citations (the "tax rates 2017 -> cites §132" problem).
+    if not _is_stub(text) and _looks_insufficient(text):
+        ans = Answer(
+            query=query, route=route_name,
+            text="I don't have authoritative source material on this in my knowledge "
+                 "base, so I can't answer it reliably. It may fall outside the ingested "
+                 "GST corpus (for example, historical rate schedules or very recent "
+                 "changes). Please check the relevant CBIC notification or consult a "
+                 "GST professional.",
+            confidence=confidence, abstained=True,
+            as_of=str(qa.as_of) if qa.as_of else None,
+        )
+        audit(query, {"route": route_name, "abstained": True, "reason": "insufficient_context"})
+        return ans
+
     # --- verify (conditional — skips the 2nd 70B pass when confidence is high) ---
     _ts = t0()
     vr = _verify_maybe(text, ctx, confidence)
@@ -346,6 +405,26 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         note += [f"  • {claim}" for claim in vr.get("unsupported", [])[:3]]
         text += "\n".join(note)
 
+    # --- POL gate (v2): policy + freshness + citation coverage ---
+    from .verify import pol_check
+    pol_ok, pol_reasons, pol_sev = pol_check(hits, qa, has_citations=bool(citations))
+    trace(query_id, "pol", severity=pol_sev, reasons=pol_reasons)
+    if pol_sev == "block":
+        # cited law is stale / not-yet-effective for the asked as-of date -> abstain
+        ans = Answer(
+            query=query, route=route_name,
+            text=s.p("confidence", "abstain_message",
+                     default="Insufficient authoritative source.")
+                 + " (The provisions found are not valid law for the requested date: "
+                 + "; ".join(pol_reasons) + ".)",
+            confidence=confidence, abstained=True,
+            as_of=str(qa.as_of) if qa.as_of else None,
+        )
+        audit(query, {"route": route_name, "abstained": True, "pol": pol_reasons})
+        return ans
+    if pol_reasons:  # warn-level: answer stands, caution appended
+        text += "\n\n⚠ " + "; ".join(pol_reasons) + "."
+
     ans = Answer(
         query=query, route=route_name, text=text, citations=citations,
         confidence=confidence, debated=debated,
@@ -356,6 +435,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         "verifier": vr["method"], "verifier_ok": vr["ok"],
         "cited": [c.label for c in citations],
         "chunks": [h.chunk.chunk_id for h in hits],
+        "security": sec, "pol": pol_sev,
     })
     _maybe_cache(ans, qa)
     return ans
@@ -364,11 +444,13 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
 def answer_query_stream(query: str, history: list[dict] | None = None):
     """Streaming variant of answer_query. Yields event dicts:
 
+      {"type": "status", "stage", "label", "count"?}         — per-stage progress, before meta
       {"type": "meta",  "route", "confidence", "abstained"}   — once, after the gate
       {"type": "token", "text"}                               — draft tokens, live
       {"type": "final", "answer": <Answer dict>}              — verified + cited
 
-    The streamed tokens are an UNVERIFIED draft; the `final` event carries the
+    Status events are emitted before meta, at real pipeline boundaries. The
+    streamed tokens are an UNVERIFIED draft; the `final` event carries the
     verifier outcome, citations and any grounding warning. Non-streamed routes
     (cache / rate / abstain) emit meta + final with no token events.
     """
@@ -377,13 +459,48 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     query_id = str(uuid.uuid4())
     t0 = __import__("time").perf_counter
 
-    standalone = condense(query, history)
+    def _status(stage: str, label: str, **extra) -> dict:
+        ev: dict = {"type": "status", "stage": stage, "label": label}
+        ev.update(extra)
+        return ev
+
+    from .query.security import scan_input
+    clean_query, _sec = scan_input(query)
+    standalone = condense(clean_query, history)
+    yield _status("reading", "Reading your question…")
+
     qa = understand(standalone)
+    try:
+        items = []
+        for sec in qa.sections[:3]:
+            items.append(f"Section {sec}")
+        for rule in qa.rules[:max(0, 3 - len(items))]:
+            items.append(f"Rule {rule}")
+        if items:
+            yield _status("identify", f"Identified {', '.join(items)}")
+        else:
+            yield _status("identify", "Understanding the question…")
+    except Exception:
+        yield _status("identify", "Understanding the question…")
+
     r = route(qa)
     trace(query_id, "route", route=r.value)
+    yield _status("route", _ROUTE_STATUS.get(r.value, "Searching the law"))
 
     def _final(ans: Answer):
         return {"type": "final", "answer": ans.model_dump(mode="json")}
+
+    # --- chitchat: direct reply, no token stream ---
+    if r == Route.chitchat:
+        from .query.chitchat import chitchat_reply
+        text = chitchat_reply(standalone, history)
+        ans = Answer(query=query, route="chitchat", text=text,
+                     confidence=1.0, abstained=False, disclaimer="")
+        audit(query, {"route": "chitchat"})
+        yield {"type": "meta", "route": "chitchat", "confidence": 1.0,
+               "abstained": False}
+        yield _final(ans)
+        return
 
     # --- cache ---
     if s.cache_enabled:
@@ -402,6 +519,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     if r == Route.rate:
         from .rates import answer_rate_query
 
+        yield _status("search", "Looking up the official rate table")
         ans = answer_rate_query(qa)
         if ans.abstained:
             ans.text = s.p("confidence", "abstain_message", default="Insufficient source.")
@@ -412,10 +530,34 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         yield _final(ans)
         return
 
+    # --- computation route: deterministic engine, no token stream ---
+    if r == Route.computation:
+        from .compute import answer_computation
+
+        yield _status("search", "Computing from the statutory formula")
+        ans = answer_computation(qa)
+        if ans is not None:
+            ans.query = query
+            audit(query, {"route": "computation", "confidence": ans.confidence})
+            yield {"type": "meta", "route": "computation", "confidence": ans.confidence,
+                   "abstained": False}
+            yield _final(ans)
+            return
+        r = Route.provision  # operands unclear -> fall back to retrieval below
+
     # --- retrieval routes ---
     hits, route_name = _retrieve_for_route(qa, r)
-    hits = _crag_loop(hits, qa, r, route_name)
-    confidence = score_confidence(hits)
+    hits, corrected = _crag_loop(hits, qa, r, route_name)
+    if hits:
+        items = _provision_items(hits)
+        yield _status("search", f"Found {len(hits)} relevant passages",
+                      count=len(hits), items=items)
+    else:
+        yield _status("search", "Searched the corpus — no strong match found")
+    if corrected:
+        yield _status("recheck", "Re-checked the sources for a closer match")
+
+    confidence = score_confidence(hits, reranked=_reranked())
     as_of = str(qa.as_of) if qa.as_of else None
     yield {"type": "meta", "route": route_name, "confidence": confidence,
            "abstained": bool(not hits or should_abstain(confidence))}
@@ -436,6 +578,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     # --- generate (streamed draft) ---
     from .llm.generate import generate_answer_stream
 
+    yield _status("generate", "Writing a grounded answer…")
     tokens, ctx = generate_answer_stream(qa.normalized, hits)
     parts: list[str] = []
     for tok in tokens:
@@ -444,6 +587,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     text = "".join(parts)
 
     # --- verify (conditional — skips the 2nd 70B pass when confidence is high) ---
+    yield _status("verify", "Verifying the answer against the sources…")
     vr = _verify_maybe(text, ctx, confidence)
 
     # --- debate escalation (rare) ---

@@ -5,12 +5,12 @@ export function Thinking() {
         {[0, 1, 2].map((i) => (
           <span
             key={i}
-            className="size-2 rounded-full bg-brand"
+            className="size-2 rounded-full bg-brand motion-reduce:animate-none"
             style={{ animation: "blink 1.2s infinite", animationDelay: `${i * 0.2}s` }}
           />
         ))}
       </div>
-      <span className="text-sm text-muted-foreground">routing · retrieving · verifying…</span>
+      <span className="text-sm text-muted-foreground">Working on your answer…</span>
     </div>
   );
 }

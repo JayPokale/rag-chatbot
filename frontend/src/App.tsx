@@ -1,21 +1,26 @@
 import { useEffect, useRef, useState } from "react";
 import { Menu, PanelLeftClose, CircleDot, CircleOff, Plus } from "lucide-react";
-import { streamQuery, healthApi } from "@/lib/api";
+import { streamQuery, healthApi, type StreamStatus } from "@/lib/api";
 import { useChats, toHistory } from "@/lib/chats";
 import { Sidebar } from "@/components/Sidebar";
 import { Home } from "@/components/Home";
 import { AnswerCard } from "@/components/AnswerCard";
 import { Composer } from "@/components/Composer";
 import { Thinking } from "@/components/Thinking";
+import { ActivityTrail } from "@/components/ActivityTrail";
 import { DocumentViewer, type DocRequest } from "@/components/DocumentViewer";
 
 export default function App() {
-  const { chats, active, activeId, create, select, remove, rename, addTurn, updateLast } = useChats();
+  const { chats, active, activeId, create, select, remove, rename, addTurn, updateLast, removeLast } =
+    useChats();
   const [busy, setBusy] = useState(false);
   const [sidebar, setSidebar] = useState(false);
   const [docReq, setDocReq] = useState<DocRequest | null>(null);
+  const [steps, setSteps] = useState<StreamStatus[]>([]);
   const [health, setHealth] = useState<{ ok: boolean; chunks: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const inflightId = useRef<string>("");
 
   useEffect(() => {
     healthApi()
@@ -34,32 +39,48 @@ export default function App() {
     // snapshot prior turns BEFORE appending this exchange — that's the context
     const history = toHistory(active.turns);
     addTurn(id, { kind: "user", text: q });
-    addTurn(id, { kind: "draft", text: "" }); // placeholder we stream into
+    addTurn(id, { kind: "draft", text: "" }); // placeholder: shows the activity trail
     setBusy(true);
-    let draft = "";
-    let route: string | undefined;
-    let confidence: number | undefined;
+    setSteps([]);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    inflightId.current = id;
     try {
-      await streamQuery(q, history, {
-        onMeta: (m) => {
-          route = m.route;
-          confidence = m.confidence;
-          updateLast(id, { kind: "draft", text: draft, route, confidence });
+      // We DON'T render partial tokens — the whole answer appears at once on `final`,
+      // or nothing. Until then the animated activity trail is the only thing shown.
+      await streamQuery(
+        q,
+        history,
+        {
+          onFinal: (answer) => updateLast(id, { kind: "bot", answer }),
+          onError: (msg) => updateLast(id, { kind: "error", text: `Stream error: ${msg}` }),
+          onStatus: (s) =>
+            setSteps((prev) => {
+              const next = [...prev];
+              if (next.length && next[next.length - 1].stage === s.stage)
+                next[next.length - 1] = s;
+              else next.push(s);
+              return next;
+            }),
         },
-        onToken: (t) => {
-          draft += t;
-          updateLast(id, { kind: "draft", text: draft, route, confidence });
-        },
-        onFinal: (answer) => updateLast(id, { kind: "bot", answer }),
-        onError: (msg) =>
-          updateLast(id, { kind: "error", text: `Stream error: ${msg}` }),
-      });
+        ctrl.signal,
+      );
     } catch (e) {
       const msg = e instanceof Error ? e.message : "unknown error";
       updateLast(id, { kind: "error", text: `Request failed: ${msg}. Is the backend running on :8000?` });
     } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
       setBusy(false);
     }
+  }
+
+  function stop() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    // drop the in-progress draft placeholder — whole answer or nothing
+    if (inflightId.current) removeLast(inflightId.current);
+    setSteps([]);
+    setBusy(false);
   }
 
   const empty = !active || active.turns.length === 0;
@@ -148,19 +169,11 @@ export default function App() {
                   }
                   if (t.kind === "bot") return <AnswerCard key={i} answer={t.answer} onOpenDoc={setDocReq} />;
                   if (t.kind === "draft") {
-                    if (!t.text) return <Thinking key={i} />; // pre-first-token
-                    return (
-                      <div key={i} className="animate-fade-up rounded-2xl border bg-card/60 px-4 py-3">
-                        <div className="mb-1.5 flex items-center gap-2 font-mono text-[10px] uppercase tracking-wider text-brand">
-                          <span className="inline-block size-1.5 animate-pulse rounded-full bg-brand" />
-                          drafting{t.route ? ` · ${t.route}` : ""} · verifying after
-                        </div>
-                        <p className="whitespace-pre-wrap text-sm leading-relaxed text-card-foreground/90">
-                          {t.text}
-                          <span className="ml-0.5 inline-block h-4 w-1.5 -translate-y-px animate-pulse bg-brand/70 align-middle" />
-                        </p>
-                      </div>
-                    );
+                    // Never show partial text — the animated trail runs until the whole
+                    // answer is ready (then this turn becomes a `bot` and the trail vanishes).
+                    return steps.length > 0
+                      ? <ActivityTrail key={i} steps={steps} />
+                      : <Thinking key={i} />; // fallback: no status events yet (old server)
                   }
                   return (
                     <div
@@ -184,7 +197,7 @@ export default function App() {
         {/* composer */}
         <div className="border-t bg-background/50 backdrop-blur-xl">
           <div className="mx-auto w-full max-w-3xl px-4 py-4">
-            <Composer onSubmit={ask} busy={busy} autoFocus />
+            <Composer onSubmit={ask} onStop={stop} busy={busy} autoFocus />
             <p className="mt-2 text-center text-[11px] text-muted-foreground">
               Informational only, not legal advice. Verify against the cited primary source.
             </p>

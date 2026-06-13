@@ -1,0 +1,1112 @@
+===============================================================================
+ GST RAG — IMPLEMENTATION INSTRUCTIONS FOR THE CODING AGENT (Sonnet)
+===============================================================================
+ PURPOSE
+   You (Sonnet) implement the tasks below EXACTLY as written. Every file path,
+   function signature, behaviour, edge case, config key, test, and acceptance
+   check is specified. Do not redesign. Do not invent APIs. If a detail is not
+   written here, follow the "GLOBAL RULES" and the existing code style — do not
+   guess external library APIs; verify them against the installed version first
+   (see RULE G7).
+
+ SOURCE OF TRUTH
+   The architecture rationale lives in future_scope.txt (Sections A-H, and
+   Section I "Architecture v2"). This file is the build spec. If the two ever
+   disagree, THIS file wins for HOW to code; future_scope.txt wins for WHY.
+
+ SCOPE OF THIS FILE
+   WAVE 1 (TASKS 1-6): *** DONE *** — implemented + tested (suite: 140 passed,
+     1 skipped). Do NOT redo. See "WAVE 1 STATUS" below for what landed.
+   WAVE 1.5 (EVAL GATE): the mandatory measurement step before Wave 2. Flip the
+     two dormant Wave-1 flags (ColBERT, calibration) ON, re-run eval, ship each
+     only on a win. THIS IS THE NEXT THING TO DO.
+   WAVE 2 (TASKS 7-11): scoped with interface contracts. Each has a SPIKE step
+     with exact commands + a decision rule. DO the spike, report the result, and
+     get the function-level spec written BEFORE coding the task. Do not build blind.
+
+ ORDER OF WORK (from here):
+   WAVE 1.5 EVAL GATE  ->  T7 (shared core)  ->  T9 (controller).
+   In parallel after the gate: T10 (amendment graph + POL), T11 (layout parse).
+   Optional / scale-only: T8 (persist ColBERT) — only if the gate proved ColBERT
+   wins AND you are hitting scale. Critical path to the v2 SHAPE = GATE -> T7 -> T9.
+   Do not start a task before the previous task's tests pass + its spike is signed off.
+
+
+===============================================================================
+ WAVE 1 STATUS — ALREADY BUILT (do not redo; this is context for Wave 2)
+===============================================================================
+ T1  gst_rag/health.py            model_status()/enforce_real_models();
+                                  /health?deep=true exposes models{}; env
+                                  REQUIRE_REAL_MODELS=true makes the API refuse to
+                                  boot degraded. reranker.ready() added.
+ T2  scripts/eval.py              _preflight() (embedder/reranker/nli/store/
+                                  indexed_chunks), --require-real (exit 3 on a
+                                  degraded substrate), preflight recorded in report.
+                                  DIAGNOSIS: the old hit@k=0.0 was a HASH-FALLBACK
+                                  embedder run; on the real bge-m3 substrate
+                                  (3302 chunks) hit@k=1.0. Substrate is healthy.
+ T3  chunking/contextual.py       enabled() reads config (chunking.contextual_
+                                  retrieval) then env; env wins. Default off.
+ T4  retrieval/colbert.py         colbert_rerank() MaxSim tier, wired in pipeline
+                                  between fusion and cross-encoder; embedder.
+                                  encode_colbert() added. Gated retrieval.colbert,
+                                  DEFAULT OFF. Verified: re-orders on real bge-m3.
+ T5  retrieval/calibration.py     calibrate() logistic [0,1]; applied at end of
+                                  rerank() + rerank_batched(). Gated verifier.
+                                  calibrate_rerank, DEFAULT OFF. Order-preserving.
+ T6  query/budget.py              QueryBudget(steps_left, retries_left) with
+                                  use_step()/use_retry(); from_config() reads
+                                  controller.max_steps / max_grounding_retries.
+                                  NOT wired into pipeline yet (T9 consumes it).
+ Tests added: test_health, test_contextual, test_colbert, test_calibration,
+              test_budget (all green).
+
+ WAVE 2 PROGRESS (added 2026-06-13):
+ T7  retrieval/core.py          DONE. retrieve(query, flt, budget, *, deep, qa).
+                                deep=False = provision/procedural (hybrid→ColBERT→
+                                cross-encoder→small-to-big→diversify); deep=True =
+                                multi_hop (decompose→batched rerank→named-fetch→2-hop
+                                graph expand→final rerank→diversify). pipeline.
+                                _retrieve_for_route now routes BOTH through it; the
+                                duplicated multi_hop block was removed. Verified:
+                                deep=False hit@k unchanged; deep=True spans named
+                                provisions (s16+r42) + graph cross-refs. Suite green.
+ T9  query/controller.py        DONE (scaffold, DEFAULT OFF). controller_retrieve(qa,
+                                flt, budget): seed deep retrieve → LLM Self-Ask planner
+                                proposes next sub-question → fast retrieve → accumulate
+                                → stop on DONE / no-new-evidence / budget.use_step()
+                                exhausted → final rerank + diversify. Gated
+                                controller.enabled (false). Degrades to deep retrieval
+                                when no live LLM (verified under 429). Bounded-loop
+                                unit tests in test_controller.py (halt-at-max_steps,
+                                stop-on-DONE, no-LLM-fallback) — all green.
+ v2 PRODUCT NODES (2026-06-13, default-ON deterministic, suite 163 passed/1 skipped):
+ SEC  query/security.py          scan_input() — prompt-injection strip + Indian PII
+                                 redact; wired at answer_query + _stream entry.
+ COMP compute/engine.py+route.py  pure §50 interest / §47 late fee / Rule 42 reversal;
+                                 Route.computation (router, before rate); pipeline
+                                 answers it deterministically pre-retrieval (LLM-free,
+                                 instant). Conservative: abstains/defers when operands
+                                 unclear — never guesses tax math.
+ POL  verify/pol.py              pol_check(hits,qa,has_citations) — citation coverage
+                                 (warn) + bitemporal freshness vs qa.as_of (all-stale =
+                                 block->abstain; partial = warn); wired before final
+                                 Answer in answer_query.
+ Tests: test_security, test_compute, test_pol (19 new, green).
+ STILL ROADMAP (v2 diagram, not built): amendment graph (supersede edges, T10 other
+   half), RAPTOR summary-first, ambiguity->clarify, layout/table parse (T11),
+   observability/SLO, feedback->retrain loop.
+
+ STILL OPEN: the EVAL GATE is infra-blocked here (free-tier 429 on the answer path +
+   CPU cross-encoder make full measurement impractical). ColBERT measured NEUTRAL on a
+   small HyDE-off subset → left OFF. To ENABLE controller/ColBERT/calibration: run the
+   spikes/gate on a healthy LLM tier (+ GPU reranker) per "WAVE 1.5" and the T9 spike,
+   then flip the flags on evidence. Remaining Wave 2: T10 (amendment graph + POL), T11
+   (layout parse), T8 (persist ColBERT — only if ColBERT proves out).
+
+
+===============================================================================
+ GLOBAL RULES (apply to EVERY task — read once, obey always)
+===============================================================================
+ G1. ENVIRONMENT
+     - Python venv: ./.venv  (Python 3.14). Run everything via .venv/bin/python.
+     - Install deps if missing: .venv/bin/pip install -r requirements.txt
+       Heavy ML deps (optional): .venv/bin/pip install -r requirements-ml.txt
+     - LLM key lives in .env (GROQ_API_KEY). Tests must pass with NO key.
+
+ G2. HOW TO RUN TESTS (must stay green after every task)
+     - Full suite:        .venv/bin/python -m pytest -q
+     - One file:          .venv/bin/python -m pytest tests/test_xxx.py -q
+     - The suite runs OFFLINE: no Docker, no live LLM, no GPU. The vector store,
+       LLM, graph, NLI, reranker all have in-memory / stub fallbacks. A test that
+       requires a real model is WRONG — test the logic with synthetic inputs.
+
+ G3. CODE STYLE (match the existing repo exactly)
+     - First line of every module: `from __future__ import annotations`
+     - Type-hint every function signature.
+     - Module logger: `from ..logging_utils import get_logger` then
+       `log = get_logger("name")`. Never use print() in library code (scripts/ may).
+     - Settings: `from ..config import get_settings`; read knobs with
+       `get_settings().p("section","key", default=...)`. Never hardcode a knob.
+     - Singletons: module-level `@lru_cache` factory (see get_embedder, get_store).
+
+ G4. THE PRIME DIRECTIVE — NEVER HARD-FAIL ON A MISSING MODEL/SERVICE
+     Every model/store in this repo degrades gracefully. Your code MUST keep that
+     property: wrap model/network use in try/except, log a warning, and fall back
+     to the existing behaviour. A tax answer's correctness must never depend on a
+     model being present — EXCEPT where TASK 1 deliberately adds an opt-in
+     fail-loud guard (REQUIRE_REAL_MODELS), which is off by default.
+
+ G5. DO NOT TOUCH (unless a task explicitly says so)
+     - The bitemporal filter logic in vectorstore/qdrant_store.py (_qfilter,
+       _passes_filter, active_filter).
+     - legal_splitter.py segmentation/sub-splitting.
+     - The graceful-fallback branches in any store/client.
+     - schema.py field names (other code + Qdrant payloads depend on them).
+     - Existing public function SIGNATURES. You may ADD optional params with
+       defaults; you may not change/remove existing params or return types.
+
+ G6. DEFINITION OF DONE (every task)
+     (a) Code compiles: `.venv/bin/python -c "import gst_rag.<module>"` succeeds.
+     (b) New unit test added and passing.
+     (c) Full suite still green: `.venv/bin/python -m pytest -q`.
+     (d) No existing test modified to "make it pass" (unless the task says a
+         behaviour intentionally changed — then update the test and say why).
+     (e) You print a 3-line summary: what changed, files touched, tests added.
+
+ G7. EXTERNAL-API VERIFICATION (prevents the errors this file exists to avoid)
+     Before calling any method on qdrant-client, FlagEmbedding, sentence-
+     transformers, transformers, or neo4j that is NOT already used in the repo:
+       1. Find the installed version:
+          .venv/bin/pip show qdrant-client    (or the relevant package)
+       2. Confirm the method/signature exists for THAT version (read the package
+          source under .venv/lib/.../site-packages, or its docs).
+       3. If unavailable, use the fallback path the task specifies. Never assume a
+          method exists because it "should".
+
+ G8. COMMITS
+     One task = one commit. Message format:
+       `task N: <imperative summary>` + a 1-2 line body of what/why.
+     End the commit body with:
+       Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
+     Do NOT push unless explicitly asked. Branch first if on main.
+
+
+===============================================================================
+ WAVE 1 — BUILD THESE NOW, IN ORDER
+===============================================================================
+
+-------------------------------------------------------------------------------
+ TASK 1 — MODEL-STATUS TRUTH + OPT-IN FAIL-LOUD (P0-2)
+-------------------------------------------------------------------------------
+ WHY: Today, if FlagEmbedding/torch are absent, embedder.py silently switches to
+ an md5-hash vector and the pipeline "works" with garbage retrieval. This is the
+ most dangerous behaviour in the codebase and the prime suspect for the eval
+ hit@k=0.0. We add a single source of truth for model realness, surface it in
+ /health, and let production refuse to start degraded — WITHOUT breaking offline
+ tests (the guard is opt-in, default off).
+
+ STEP 1.1 — Add a readiness function to the reranker.
+   FILE: gst_rag/retrieval/reranker.py
+   ADD (after the existing `_model()` function, near line 74):
+     ```python
+     def ready() -> bool:
+         """True when the real cross-encoder loaded. Forces a lazy load — call
+         only from health/startup checks, not the hot path."""
+         return _model() is not None
+     ```
+   Do not change anything else in this file.
+
+ STEP 1.2 — Confirm NLI readiness helper exists.
+   FILE: gst_rag/llm/nli.py
+   `warm() -> bool` ALREADY returns True when the model loaded. Reuse it. Add
+   NOTHING.
+
+ STEP 1.3 — Confirm embedder realness exists.
+   FILE: gst_rag/embeddings/embedder.py
+   `Embedder.is_real` property ALREADY exists (returns self._real). Reuse it.
+   Add NOTHING.
+
+ STEP 1.4 — Create the central health module.
+   NEW FILE: gst_rag/health.py
+   FULL CONTENTS:
+     ```python
+     """Model + store realness reporting and an opt-in production guard.
+
+     model_status(deep=False) is cheap: reports the embedder (already loaded at
+     startup) and the vector-store backend. deep=True additionally force-loads
+     and probes the reranker and NLI models (slow — startup/health only).
+
+     enforce_real_models() raises RuntimeError when REQUIRE_REAL_MODELS=true and
+     any model is in fallback mode. Default REQUIRE_REAL_MODELS=false keeps the
+     offline test + demo behaviour unchanged.
+     """
+     from __future__ import annotations
+
+     import os
+
+     from .logging_utils import get_logger
+
+     log = get_logger("health")
+
+
+     def require_real_models() -> bool:
+         return os.getenv("REQUIRE_REAL_MODELS", "false").lower() == "true"
+
+
+     def model_status(deep: bool = False) -> dict:
+         """Realness of each model + the store backend.
+
+         Values: "real" | "hash"  (embedder); "ready" | "absent" | "unprobed"
+         (reranker, nli); store backend string. Never raises.
+         """
+         status: dict[str, str] = {}
+         try:
+             from .embeddings import get_embedder
+             status["embedder"] = "real" if get_embedder().is_real else "hash"
+         except Exception as e:  # pragma: no cover
+             log.warning("embedder status failed: %s", e)
+             status["embedder"] = "hash"
+
+         try:
+             from .vectorstore import get_store
+             status["store_backend"] = get_store().backend
+         except Exception as e:  # pragma: no cover
+             log.warning("store status failed: %s", e)
+             status["store_backend"] = "memory"
+
+         if deep:
+             try:
+                 from .retrieval.reranker import ready as rr_ready
+                 status["reranker"] = "ready" if rr_ready() else "absent"
+             except Exception:
+                 status["reranker"] = "absent"
+             try:
+                 from .llm.nli import warm as nli_warm
+                 status["nli"] = "ready" if nli_warm() else "absent"
+             except Exception:
+                 status["nli"] = "absent"
+         else:
+             status["reranker"] = "unprobed"
+             status["nli"] = "unprobed"
+         return status
+
+
+     def enforce_real_models() -> None:
+         """Raise RuntimeError if REQUIRE_REAL_MODELS=true and any model is in a
+         fallback (non-real) mode. No-op when the flag is off."""
+         if not require_real_models():
+             return
+         st = model_status(deep=True)
+         bad = []
+         if st.get("embedder") != "real":
+             bad.append("embedder is in hash-fallback mode (install requirements-ml.txt)")
+         if st.get("reranker") != "ready":
+             bad.append("cross-encoder reranker not loaded")
+         if st.get("nli") != "ready":
+             bad.append("NLI verifier model not loaded")
+         if st.get("store_backend") == "memory":
+             bad.append("vector store is in-memory (no Qdrant) — no persisted corpus")
+         if bad:
+             msg = "REQUIRE_REAL_MODELS=true but: " + "; ".join(bad)
+             log.error(msg)
+             raise RuntimeError(msg)
+     ```
+
+ STEP 1.5 — Surface status in /health and enforce at startup.
+   FILE: gst_rag/api/main.py
+   (a) In the existing `health()` function (the `@app.get("/health")` handler,
+       ~line 189), add a `models` key to the returned dict. Insert a parameter so
+       callers can request a deep probe:
+       CHANGE the signature `def health() -> dict:` to
+         `def health(deep: bool = False) -> dict:`
+       and add to the returned dict (alongside "backends"):
+         `"models": __import__("gst_rag.health", fromlist=["model_status"]).model_status(deep=deep),`
+       (Or add `from ..health import model_status` at the top of the function and
+        use `"models": model_status(deep=deep),` — preferred, cleaner.)
+   (b) Add a startup guard. In the existing `_bootstrap_corpus` startup hook
+       (the first `@app.on_event("startup")`), as the VERY FIRST statements inside
+       the function body, add:
+         ```python
+         from ..health import enforce_real_models
+         enforce_real_models()  # no-op unless REQUIRE_REAL_MODELS=true
+         ```
+       Rationale: in prod (flag on) the API refuses to boot degraded; offline it
+       is a no-op so tests/dev are unaffected.
+
+ STEP 1.6 — Test.
+   NEW FILE: tests/test_health.py
+   ```python
+   from gst_rag.health import model_status, enforce_real_models, require_real_models
+
+
+   def test_model_status_shape():
+       st = model_status(deep=False)
+       assert set(["embedder", "store_backend", "reranker", "nli"]).issubset(st)
+       assert st["embedder"] in ("real", "hash")
+       assert st["reranker"] == "unprobed"  # shallow probe must not load it
+
+
+   def test_enforce_noop_when_flag_off(monkeypatch):
+       monkeypatch.delenv("REQUIRE_REAL_MODELS", raising=False)
+       assert require_real_models() is False
+       enforce_real_models()  # must not raise
+
+
+   def test_enforce_raises_when_flag_on_and_degraded(monkeypatch):
+       # Offline test env has no real models -> guard must raise when flag on.
+       monkeypatch.setenv("REQUIRE_REAL_MODELS", "true")
+       import pytest
+       with pytest.raises(RuntimeError):
+           enforce_real_models()
+   ```
+   NOTE: if the CI machine DOES have real models + Qdrant, the third test could
+   pass-through; guard it by also asserting only when model_status reports a
+   fallback. Acceptable simpler form: skip the third test when
+   `model_status(deep=True)["embedder"] == "real"`.
+
+ ACCEPTANCE:
+   - `curl localhost:8000/health` shows a "models" object.
+   - With REQUIRE_REAL_MODELS=true and no ML deps, the API raises on startup.
+   - With the flag off (default), nothing changes; full suite green.
+ ROLLBACK: delete gst_rag/health.py, revert the two edits in api/main.py.
+
+
+-------------------------------------------------------------------------------
+ TASK 2 — EVAL PREFLIGHT: DIAGNOSE & GUARD hit@k=0.0 (P0-1)
+-------------------------------------------------------------------------------
+ WHY: eval-out/report-20260612T051135Z.md shows retrieval_hit_at_k=0.0 on ALL 20
+ queries yet verdict "healthy". The harness cannot tell a real miss from a run on
+ garbage vectors / empty store. Add a preflight that prints the truth and refuses
+ to score retrieval on a meaningless run.
+
+ STEP 2.1 — Add a preflight function.
+   FILE: scripts/eval.py
+   ADD this function above `def main()` (~line 528):
+     ```python
+     def _preflight() -> dict:
+         """Print + return the realness of the retrieval substrate. A run with a
+         hash embedder, an empty store, or a missing reranker cannot produce a
+         meaningful retrieval_hit@k — the harness must say so, loudly."""
+         from gst_rag.health import model_status
+         from gst_rag.vectorstore import get_store
+
+         st = model_status(deep=True)
+         count = get_store().count()
+         st["indexed_chunks"] = count
+         print("[eval] preflight:")
+         print(f"        embedder       = {st['embedder']}")
+         print(f"        reranker       = {st['reranker']}")
+         print(f"        nli            = {st['nli']}")
+         print(f"        store_backend  = {st['store_backend']}")
+         print(f"        indexed_chunks = {count}")
+         problems = []
+         if st["embedder"] != "real":
+             problems.append("HASH EMBEDDER — dense vectors are random; retrieval is meaningless")
+         if count == 0:
+             problems.append("EMPTY STORE — nothing indexed; run scripts/ingest.py first")
+         if st["reranker"] != "ready":
+             problems.append("NO RERANKER — fusion order only; section boost disabled")
+         st["problems"] = problems
+         if problems:
+             print("[eval] !! RETRIEVAL SUBSTRATE DEGRADED:")
+             for p in problems:
+                 print(f"        - {p}")
+         return st
+     ```
+
+ STEP 2.2 — Call it at the start of main() and gate retrieval scoring.
+   FILE: scripts/eval.py, inside `main()`.
+   (a) Right after `OUT_DIR.mkdir(exist_ok=True)` (~line 541), add:
+         ```python
+         preflight = _preflight()
+         retrieval_meaningful = (
+             preflight["embedder"] == "real" and preflight["indexed_chunks"] > 0
+         )
+         if not retrieval_meaningful:
+             print("[eval] retrieval metrics will be reported as N/A "
+                   "(substrate degraded — see preflight above).")
+         ```
+   (b) Add a CLI flag in the argparse block (near the other add_argument calls):
+         ```python
+         ap.add_argument("--require-real", action="store_true",
+                         help="exit non-zero if the retrieval substrate is degraded "
+                              "(hash embedder / empty store)")
+         ```
+   (c) Immediately after computing `retrieval_meaningful`, add:
+         ```python
+         if args.require_real and not retrieval_meaningful:
+             print("[eval] --require-real set and substrate degraded; aborting.")
+             sys.exit(3)
+         ```
+   (d) Record the preflight in the written report so a degraded run is self-
+       evident later. In the `report = {...}` dict (~line 587) add:
+         `"preflight": preflight,`
+
+ STEP 2.3 — Make the run-health verdict account for it.
+   FILE: scripts/eval.py, function `is_degraded(agg)`.
+   This function currently only checks judge/stub rates. We cannot change its
+   signature (other code/tests call it), so DO NOT change it. Instead, in
+   `print_aggregate` and `_write_md`, where the verdict is printed, the preflight
+   is already printed separately at the top — that is sufficient. ADD one line in
+   `print_aggregate` right after the RUN HEALTH block:
+     ```python
+     # retrieval-substrate note (preflight is printed at run start)
+     if agg.get("retrieval_hit_at_k") in (0.0, None):
+         print("  note: retrieval_hit@k is 0/None — check the preflight at the "
+               "top of this run; a hash embedder or empty store yields this.")
+     ```
+
+ STEP 2.4 — Run it and report the diagnosis (this is the actual P0-1 fix step).
+   - Ensure ML deps + a real ingest:
+       .venv/bin/pip install -r requirements-ml.txt
+       .venv/bin/python scripts/ingest.py            # populate the store for real
+   - Run a 3-item retrieval-only check (fast, no judge):
+       .venv/bin/python scripts/eval.py --no-judge --pace 2 --filter itc-16
+   - Read the preflight. Then DIAGNOSE using this decision table and report which
+     branch you hit:
+       * embedder=hash  -> ROOT CAUSE = ML deps missing in the run. Fix: install
+         requirements-ml.txt; re-ingest; re-run. hit@k should jump above 0.
+       * indexed_chunks=0 -> ROOT CAUSE = empty store (no ingest in this process /
+         in-memory mode). Fix: run scripts/ingest.py against Qdrant; re-run.
+       * embedder=real AND chunks>0 BUT still MISS -> ROOT CAUSE is real: either
+         (i) gold expectations drifted from chunk ids, or (ii) retrieval genuinely
+         fails. Pull one failing item, print top-5 retrieved provision paths vs the
+         item's hit_match / expected_provisions, and report the mismatch. Do NOT
+         "fix" by loosening the golden set — surface the real gap for review.
+   - Deliverable: a short written diagnosis naming the branch + the before/after
+     hit@k on the 3-item subset. Do not proceed to Task 3 until hit@k > 0 on a
+     real-model run, OR you have proven the failure is golden-set drift and filed
+     it.
+
+ ACCEPTANCE: preflight prints the substrate truth; a degraded run is clearly
+   labelled and (with --require-real) exits 3; you have a written root-cause for
+   the 0.0.
+ ROLLBACK: revert the scripts/eval.py edits (additive only).
+
+
+-------------------------------------------------------------------------------
+ TASK 3 — ENABLE CONTEXTUAL RETRIEVAL, EVAL-GATED (I.1.1)
+-------------------------------------------------------------------------------
+ WHY: chunking/contextual.py (Anthropic method) is fully implemented but gated
+ OFF by env var only. It is the biggest free retrieval win. Make it config-driven
+ (so it is documented + tunable like every other knob) and ship only if it beats
+ the eval. NO logic change to contextualize() itself.
+
+ STEP 3.1 — Make `enabled()` read config OR env (env wins for ops override).
+   FILE: gst_rag/chunking/contextual.py
+   REPLACE the existing `enabled()` (lines ~42-43):
+     ```python
+     def enabled() -> bool:
+         env = os.getenv("CONTEXTUAL_RETRIEVAL")
+         if env is not None:
+             return env.lower() == "true"
+         from ..config import get_settings
+         return bool(get_settings().p("chunking", "contextual_retrieval", default=False))
+     ```
+   This mirrors the hyde.enabled() precedence pattern exactly (env override, else
+   config, default off). Change nothing else in the file.
+
+ STEP 3.2 — Add the knob to config with documentation.
+   FILE: configs/pipeline.yaml, under the existing `chunking:` block.
+   ADD (keep the inline comment — match the file's commenting style):
+     ```yaml
+       contextual_retrieval: false  # Anthropic contextual retrieval: 1-line LLM
+                                     #   context prepended to each chunk BEFORE
+                                     #   embedding. Big recall win; costs 1 small-LLM
+                                     #   call per chunk at INGEST (disk-cached by
+                                     #   content hash). Needs a live LLM at ingest.
+                                     #   Env CONTEXTUAL_RETRIEVAL=true overrides.
+     ```
+
+ STEP 3.3 — Test (offline: verify gating, not LLM output).
+   NEW FILE: tests/test_contextual.py
+   ```python
+   from gst_rag.chunking import contextual
+
+
+   def test_disabled_by_default(monkeypatch):
+       monkeypatch.delenv("CONTEXTUAL_RETRIEVAL", raising=False)
+       # default config value is false
+       assert contextual.enabled() is False
+
+
+   def test_env_override_true(monkeypatch):
+       monkeypatch.setenv("CONTEXTUAL_RETRIEVAL", "true")
+       assert contextual.enabled() is True
+
+
+   def test_contextualize_noop_when_disabled(monkeypatch):
+       monkeypatch.delenv("CONTEXTUAL_RETRIEVAL", raising=False)
+       from gst_rag.schema import Chunk, DocMeta, DocType
+       meta = DocMeta(doc_id="d1", document_type=DocType.act, title="t")
+       ch = Chunk(chunk_id="d1::chunk::0", doc_id="d1", text="(b) tax paid", meta=meta)
+       n = contextual.contextualize([ch], "doc head")
+       assert n == 0
+       assert ch.text == "(b) tax paid"  # unchanged when off
+   ```
+
+ STEP 3.4 — Document the ingest workflow (no code).
+   FILE: README.md — under "Updating the law (no retrain)" or the ingest section,
+   add one line: to enable contextual retrieval, set
+   `chunking.contextual_retrieval: true` (or CONTEXTUAL_RETRIEVAL=true) and
+   re-ingest WITH a live LLM key; the context cache is data/.context_cache.json.
+
+ STEP 3.5 — MEASURE (the gate). After enabling + re-ingesting with a real LLM:
+   - Re-run eval (Task 2 must show real substrate first):
+       .venv/bin/python scripts/eval.py --no-judge --pace 2
+   - Compare retrieval_hit_at_k / provision_recall_at_k vs the prior baseline.
+   - SHIP only if it improves (or is neutral with a clear recall win on hard
+     items). If it regresses, leave the default false and report the numbers.
+
+ ACCEPTANCE: knob exists + documented; gating tests pass; you report the eval
+   delta with vs without.
+ ROLLBACK: set the knob false (no code revert needed).
+
+
+-------------------------------------------------------------------------------
+ TASK 4 — ColBERT LATE-INTERACTION RERANK TIER, COMPUTE-ON-THE-FLY (I.6.3/I.2.1)
+-------------------------------------------------------------------------------
+ WHY: bge-m3 produces token-level ColBERT vectors in the SAME forward pass we
+ already run, and we discard them. ColBERT MaxSim is a strong, cheap reranking
+ signal. This task adds a ColBERT rerank tier that computes vectors ON THE FLY for
+ the top fusion candidates — NO vector-store schema change, NO migration, NO
+ qdrant multivector risk. (Persisting vectors for scale is a Wave-2 optimization.)
+
+ DESIGN: between hybrid fusion and the cross-encoder, optionally re-order the top
+ candidates by ColBERT MaxSim(query, chunk). Pure-numpy MaxSim. Gated by config,
+ default OFF until eval-proven. Falls back to identity (no reorder) if bge-m3
+ ColBERT output is unavailable.
+
+ STEP 4.1 — Add a ColBERT encode method to the embedder.
+   FILE: gst_rag/embeddings/embedder.py
+   ADD this method to class `Embedder` (after `encode_sparse`, ~line 82). VERIFY
+   the FlagEmbedding return-key name against the installed version per RULE G7
+   (expected: out["colbert_vecs"], a list of np.ndarray shape [n_tokens, 1024]).
+     ```python
+     def encode_colbert(self, texts: list[str]) -> list[list[list[float]]] | None:
+         """Token-level ColBERT multi-vectors for late-interaction rerank.
+         Returns one [n_tokens, dim] matrix per text, or None when the real model
+         is absent (callers must treat None as 'skip ColBERT')."""
+         if not self._real:
+             return None
+         try:
+             with _ENCODE_LOCK:
+                 out = self._model.encode(
+                     texts, return_dense=False, return_sparse=False,
+                     return_colbert_vecs=True,
+                     batch_size=self._batch, max_length=self._maxlen,
+                 )
+             vecs = out["colbert_vecs"]
+             return [[row.tolist() for row in mat] for mat in vecs]
+         except Exception as e:  # never break retrieval on ColBERT failure
+             log.warning("colbert encode failed (%s); skipping ColBERT tier", e)
+             return None
+     ```
+   Note: reuse the existing module-level `_ENCODE_LOCK` and `log`. Do not add new
+   locks.
+
+ STEP 4.2 — New module: ColBERT MaxSim rerank.
+   NEW FILE: gst_rag/retrieval/colbert.py
+   FULL CONTENTS:
+     ```python
+     """ColBERT late-interaction rerank tier (compute-on-the-fly).
+
+     MaxSim(query, doc) = sum over query tokens of the max cosine similarity to any
+     doc token. Uses bge-m3's ColBERT vectors, computed per-query for the top
+     fusion candidates only (no storage). Gated by retrieval.colbert; default off.
+     Returns the input order unchanged whenever ColBERT is unavailable, so it is a
+     safe no-op on the fallback path.
+     """
+     from __future__ import annotations
+
+     from ..config import get_settings
+     from ..embeddings import get_embedder
+     from ..logging_utils import get_logger
+     from ..schema import RetrievalHit
+
+     log = get_logger("colbert")
+
+
+     def enabled() -> bool:
+         return bool(get_settings().p("retrieval", "colbert", default=False))
+
+
+     def _maxsim(q: list[list[float]], d: list[list[float]]) -> float:
+         """Sum_i max_j (q_i . d_j). bge-m3 ColBERT vectors are L2-normalised, so a
+         dot product is cosine. Pure python to avoid a hard numpy dependency here;
+         token counts are small (<=512) and we only score a few candidates."""
+         if not q or not d:
+             return 0.0
+         total = 0.0
+         for qi in q:
+             best = -1.0
+             for dj in d:
+                 s = 0.0
+                 for a, b in zip(qi, dj):
+                     s += a * b
+                 if s > best:
+                     best = s
+             total += best
+         return total
+
+
+     def colbert_rerank(query: str, hits: list[RetrievalHit],
+                        top_n: int | None = None) -> list[RetrievalHit]:
+         """Re-order `hits` by ColBERT MaxSim to `query`. No-op (returns hits
+         unchanged, trimmed to top_n) when disabled or ColBERT vectors are absent.
+         Sets hit.source='colbert' and hit.score=maxsim for the reordered hits."""
+         s = get_settings()
+         top_n = top_n or int(s.p("retrieval", "colbert_top_n", default=len(hits)))
+         if not enabled() or not hits:
+             return hits[:top_n]
+         cand = int(s.p("retrieval", "colbert_candidates", default=min(20, len(hits))))
+         pool = hits[:cand]
+         emb = get_embedder()
+         qv = emb.encode_colbert([query])
+         dv = emb.encode_colbert([h.chunk.text for h in pool])
+         if qv is None or dv is None:
+             return hits[:top_n]
+         qmat = qv[0]
+         rescored = [
+             RetrievalHit(chunk=h.chunk, score=_maxsim(qmat, dmat), source="colbert")
+             for h, dmat in zip(pool, dv)
+         ]
+         rescored.sort(key=lambda x: x.score, reverse=True)
+         # keep any candidates beyond the scored pool after the reordered ones
+         tail = hits[cand:]
+         return (rescored + tail)[:top_n]
+     ```
+
+ STEP 4.3 — Wire it into the retrieval path (between fusion and cross-encoder).
+   FILE: gst_rag/pipeline.py, function `_retrieve_for_route`.
+   In the "provision / procedural -> standard hybrid" branch (the lines near 181):
+     CURRENT:
+       ```python
+       hits = hybrid_retrieve(qa.normalized, flt)
+       ranked = rerank(qa.normalized, hits)
+       ```
+     CHANGE TO:
+       ```python
+       hits = hybrid_retrieve(qa.normalized, flt)
+       from .retrieval.colbert import colbert_rerank
+       hits = colbert_rerank(rerank_q, hits)   # no-op unless retrieval.colbert=true
+       ranked = rerank(qa.normalized, hits)
+       ```
+   `rerank_q` is already defined earlier in this function (the HyDE-augmented
+   text). The ColBERT tier narrows/re-orders the pool the cross-encoder then sees.
+   Do not touch the multi_hop branch in this task (keep scope tight).
+
+ STEP 4.4 — Config knobs.
+   FILE: configs/pipeline.yaml, under `retrieval:`:
+     ```yaml
+       colbert: false            # ColBERT late-interaction rerank tier (bge-m3
+                                 #   multi-vector, computed on the fly). Default off
+                                 #   until eval-proven. No store change.
+       colbert_candidates: 20    # how many fusion candidates to MaxSim-score
+       colbert_top_n: 30         # pool size handed to the cross-encoder after ColBERT
+     ```
+
+ STEP 4.5 — Test (synthetic vectors; no real model).
+   NEW FILE: tests/test_colbert.py
+   ```python
+   from gst_rag.retrieval.colbert import _maxsim
+
+
+   def test_maxsim_identical_tokens_high():
+       q = [[1.0, 0.0], [0.0, 1.0]]
+       d = [[1.0, 0.0], [0.0, 1.0]]
+       # each query token finds an exact match -> maxsim == 2.0
+       assert abs(_maxsim(q, d) - 2.0) < 1e-9
+
+
+   def test_maxsim_orthogonal_low():
+       q = [[1.0, 0.0]]
+       d = [[0.0, 1.0]]
+       assert abs(_maxsim(q, d) - 0.0) < 1e-9
+
+
+   def test_maxsim_empty():
+       assert _maxsim([], [[1.0]]) == 0.0
+       assert _maxsim([[1.0]], []) == 0.0
+
+
+   def test_colbert_rerank_noop_when_disabled(monkeypatch):
+       from gst_rag.retrieval import colbert
+       monkeypatch.setattr(colbert, "enabled", lambda: False)
+       from gst_rag.schema import Chunk, DocMeta, DocType, RetrievalHit
+       meta = DocMeta(doc_id="d", document_type=DocType.act, title="t")
+       hits = [RetrievalHit(chunk=Chunk(chunk_id=f"d::chunk::{i}", doc_id="d",
+               text=f"t{i}", meta=meta), score=1.0 - i * 0.1) for i in range(5)]
+       out = colbert.colbert_rerank("q", hits, top_n=3)
+       assert [h.chunk.chunk_id for h in out] == [h.chunk.chunk_id for h in hits[:3]]
+   ```
+
+ STEP 4.6 — MEASURE + decide. Enable `retrieval.colbert: true`, re-run eval (real
+   substrate). Ship only on a hit@k / provision_recall improvement. Report deltas.
+
+ ACCEPTANCE: maxsim unit tests pass; rerank is a proven no-op when disabled; with
+   a real bge-m3 the tier re-orders without error; eval delta reported.
+ ROLLBACK: set retrieval.colbert false (code stays, dormant).
+
+
+-------------------------------------------------------------------------------
+ TASK 5 — RERANKER SCORE CALIBRATION (I.2.3)
+-------------------------------------------------------------------------------
+ WHY: cross-encoder logits are uncalibrated, so confidence.py carries a two-regime
+ hack and the abstain threshold is fuzzy. Map raw rerank scores to [0,1] with a
+ sigmoid (a fit Platt/isotonic curve is a later refinement) so the confidence gate
+ means the same thing for every query.
+
+ STEP 5.1 — New module: calibration.
+   NEW FILE: gst_rag/retrieval/calibration.py
+   FULL CONTENTS:
+     ```python
+     """Map raw cross-encoder rerank logits to a calibrated [0,1] score.
+
+     v1: a logistic squashing with config-tunable temperature + bias. This makes
+     the absolute score comparable across queries so the confidence gate threshold
+     is meaningful. A fitted Platt/isotonic curve (from eval data) can replace the
+     fixed sigmoid later without changing callers.
+     """
+     from __future__ import annotations
+
+     import math
+
+     from ..config import get_settings
+
+
+     def enabled() -> bool:
+         return bool(get_settings().p("verifier", "calibrate_rerank", default=False))
+
+
+     def calibrate(score: float) -> float:
+         """Logistic map: 1 / (1 + exp(-(score - bias)/temp)). Identity when off."""
+         if not enabled():
+             return score
+         s = get_settings()
+         temp = float(s.p("verifier", "calibrate_temp", default=2.0)) or 1.0
+         bias = float(s.p("verifier", "calibrate_bias", default=0.0))
+         try:
+             return 1.0 / (1.0 + math.exp(-(score - bias) / temp))
+         except OverflowError:
+             return 0.0 if score < bias else 1.0
+     ```
+
+ STEP 5.2 — Apply calibration at the end of rerank().
+   FILE: gst_rag/retrieval/reranker.py, function `rerank()`.
+   AFTER `rescored.sort(key=lambda x: x.score, reverse=True)` and BEFORE
+   `return rescored[:top_n]` (~line 124), insert:
+     ```python
+     from .calibration import calibrate, enabled as _calib_on
+     if _calib_on():
+         for h in rescored:
+             h.score = calibrate(h.score)
+     ```
+   IMPORTANT: do this AFTER the section/authority boosts and AFTER the sort, so the
+   boost math (which uses raw spread) is unaffected; calibration only rescales the
+   final emitted scores the confidence gate reads. Order is preserved (logistic is
+   monotonic).
+   Apply the SAME block at the end of `rerank_batched` (after its per-sub sort,
+   ~line 178) for consistency, before `results.append(rescored[:top_n_per_sub])`.
+
+ STEP 5.3 — Config knobs.
+   FILE: configs/pipeline.yaml, under `verifier:`:
+     ```yaml
+       calibrate_rerank: false   # map cross-encoder logits to [0,1] (logistic) so
+                                 #   the confidence gate threshold is comparable
+                                 #   across queries. Default off until tuned on eval.
+       calibrate_temp: 2.0       # logistic temperature (larger = softer)
+       calibrate_bias: 0.0       # logistic midpoint (set near the rerank score that
+                                 #   separates relevant from irrelevant on the eval)
+     ```
+
+ STEP 5.4 — Test.
+   NEW FILE: tests/test_calibration.py
+   ```python
+   from gst_rag.retrieval import calibration
+
+
+   def test_identity_when_off(monkeypatch):
+       monkeypatch.setattr(calibration, "enabled", lambda: False)
+       assert calibration.calibrate(3.7) == 3.7
+
+
+   def test_monotonic_and_bounded(monkeypatch):
+       monkeypatch.setattr(calibration, "enabled", lambda: True)
+       lo = calibration.calibrate(-5.0)
+       mid = calibration.calibrate(0.0)
+       hi = calibration.calibrate(5.0)
+       assert 0.0 <= lo < mid < hi <= 1.0
+   ```
+
+ STEP 5.5 — TUNE (after Task 2 substrate is real): from an eval run, look at the
+   rerank top-score distribution of PASS vs FAIL items; set calibrate_bias near the
+   separating value; enable; re-tune confidence.threshold against the calibrated
+   scale. Report the abstain_correctness delta. Ship only if neutral-or-better.
+
+ ACCEPTANCE: calibration unit tests pass; with it ON, rerank scores are in [0,1]
+   and order is unchanged; abstain behaviour reported on eval.
+ ROLLBACK: verifier.calibrate_rerank false.
+
+
+-------------------------------------------------------------------------------
+ TASK 6 — QUERY BUDGET SCAFFOLDING (I.6.1) — prep for the controller
+-------------------------------------------------------------------------------
+ WHY: the Wave-2 hierarchical controller MUST be bounded (max sub-questions, max
+ grounding retries) or it loops forever. Build the budget object NOW, thread it
+ through the pipeline harmlessly (unused by the single-pass path), so the
+ controller can adopt it without a refactor.
+
+ STEP 6.1 — New module: budget.
+   NEW FILE: gst_rag/query/budget.py
+   FULL CONTENTS:
+     ```python
+     """Per-query compute budget for the (future) hierarchical controller.
+
+     Bounds the two loops that would otherwise run unbounded: controller sub-
+     question steps and grounding-failure retries. Single-pass routes ignore it.
+     Defaults come from pipeline.yaml (controller.*). Decrement-and-check helpers
+     return False when the budget is exhausted so callers can halt -> abstain.
+     """
+     from __future__ import annotations
+
+     from dataclasses import dataclass
+
+     from ..config import get_settings
+
+
+     @dataclass
+     class QueryBudget:
+         steps_left: int
+         retries_left: int
+
+         @classmethod
+         def from_config(cls) -> "QueryBudget":
+             s = get_settings()
+             return cls(
+                 steps_left=int(s.p("controller", "max_steps", default=3)),
+                 retries_left=int(s.p("controller", "max_grounding_retries", default=2)),
+             )
+
+         def use_step(self) -> bool:
+             """Consume one controller step. False when none remain (halt)."""
+             if self.steps_left <= 0:
+                 return False
+             self.steps_left -= 1
+             return True
+
+         def use_retry(self) -> bool:
+             """Consume one grounding retry. False when none remain (halt)."""
+             if self.retries_left <= 0:
+                 return False
+             self.retries_left -= 1
+             return True
+     ```
+
+ STEP 6.2 — Config.
+   FILE: configs/pipeline.yaml — add a NEW top-level block:
+     ```yaml
+     controller:
+       max_steps: 3                 # max sub-questions the hierarchical controller
+                                    #   may pursue before it must answer or abstain
+       max_grounding_retries: 2     # max times a grounding-fail may bounce back to
+                                    #   retrieve before abstaining
+     ```
+
+ STEP 6.3 — Test.
+   NEW FILE: tests/test_budget.py
+   ```python
+   from gst_rag.query.budget import QueryBudget
+
+
+   def test_from_config_defaults():
+       b = QueryBudget.from_config()
+       assert b.steps_left >= 1 and b.retries_left >= 1
+
+
+   def test_steps_exhaust():
+       b = QueryBudget(steps_left=2, retries_left=1)
+       assert b.use_step() is True
+       assert b.use_step() is True
+       assert b.use_step() is False   # exhausted -> halt signal
+
+
+   def test_retries_exhaust():
+       b = QueryBudget(steps_left=1, retries_left=1)
+       assert b.use_retry() is True
+       assert b.use_retry() is False
+   ```
+
+ STEP 6.4 — Do NOT wire it into pipeline.py yet (no controller exists). The object
+   + config + test land now; the controller (Task 9) consumes it. This is
+   deliberate: ship the bounded primitive before the loop that needs it.
+
+ ACCEPTANCE: budget unit tests pass; config block present; full suite green.
+ ROLLBACK: delete the module, test, and config block.
+
+
+===============================================================================
+ WAVE 1.5 — EVAL GATE  (DO THIS FIRST, before any Wave 2 code)
+===============================================================================
+ WHY: T4 (ColBERT) and T5 (calibration) shipped DORMANT (flags off). They change
+ nothing until measured. This gate decides whether each earns a permanent ON — and
+ specifically whether ColBERT belongs in the v2 architecture at all.
+
+ PRECONDITION: real substrate. Confirm with the preflight (must show embedder=real
+ and indexed_chunks>0). If embedder=hash or chunks=0:
+     .venv/bin/pip install -r requirements-ml.txt
+     .venv/bin/python scripts/ingest.py
+ Stop any running API first (embedded Qdrant is single-writer).
+
+ STEP G.1 — Baseline (flags OFF). Record numbers.
+     .venv/bin/python scripts/eval.py --no-judge --require-real
+   Note: retrieval_hit_at_k, provision_recall_at_k, provision_mrr, abstain_correctness.
+
+ STEP G.2 — ColBERT ON. In configs/pipeline.yaml set  retrieval.colbert: true
+     .venv/bin/python scripts/eval.py --no-judge --require-real
+   DECISION:
+     * hit@k or provision_recall IMPROVES (or neutral with a clear hard-item win)
+         -> keep retrieval.colbert: true. Tune colbert_candidates/colbert_top_n if useful.
+     * regresses or neutral-with-latency-cost -> set it back to false. Report the
+       numbers. (A false result here means SKIP Task 8 entirely.)
+   Then set colbert back to false before the next isolated test, so G.3 measures
+   calibration alone.
+
+ STEP G.3 — Calibration ON. Set  verifier.calibrate_rerank: true
+   Calibration rescales scores to [0,1], so the confidence gate must be re-tuned:
+     1. Run eval; inspect the rerank top-score distribution of PASS vs FAIL items.
+     2. Set verifier.calibrate_bias near the value separating relevant from
+        irrelevant; keep calibrate_temp ~2.0 (raise to soften).
+     3. Re-tune confidence.threshold against the new [0,1] scale.
+     4. Re-run eval; compare abstain_correctness + hit@k.
+   DECISION: keep ON only if abstain_correctness is neutral-or-better with no hit@k
+     loss. Else revert to false and report.
+
+ STEP G.4 — (optional) contextual retrieval, T3. Requires a re-ingest WITH a live
+   LLM key: set chunking.contextual_retrieval: true, run scripts/ingest.py, then
+   eval. Ship only on a recall win. Costs 1 small-LLM call/chunk at ingest (cached).
+
+ DELIVERABLE OF THE GATE: a short table — metric | baseline | +colbert | +calib —
+ and the final flag states committed to pipeline.yaml. THEN proceed to Wave 2.
+ Commit message: `wave1.5: eval gate — set colbert=<x> calibrate=<y> on evidence`.
+
+
+===============================================================================
+ WAVE 2 — SPIKE-FIRST. Each task: run the SPIKE, report the result, get the
+ function-level spec written, THEN code. Do NOT build a task blind.
+===============================================================================
+ HOW TO RUN A WAVE-2 TASK (same loop for all):
+   1. Run the SPIKE commands below. It is a tiny throwaway proof — no production code.
+   2. Report the spike result against the DECISION rule (build / don't build / stop).
+   3. If "build": write a function-level spec in the Wave-1 style (signatures, files,
+      config knobs, tests, acceptance) and have it reviewed before coding.
+   4. Code it. Obey ALL GLOBAL RULES (G1-G8): offline tests stay green, never
+      hard-fail on a missing model, verify external APIs per G7, one task = one commit.
+   5. Gate every step on the eval baseline (no metric regression).
+
+-------------------------------------------------------------------------------
+ TASK 7 — Shared retrieval core refactor (I.6.2)   *** critical path, do first ***
+-------------------------------------------------------------------------------
+ GOAL: one function
+     retrieve(query, flt, budget, *, deep: bool) -> list[RetrievalHit]
+   in a NEW module gst_rag/retrieval/core.py, that BOTH the fast path and the
+   (future) controller call. `deep=True` scales candidates + turns on graph/RAPTOR
+   expansion. Collapse pipeline._retrieve_for_route's provision/procedural and
+   multi_hop branches onto it; keep multi_hop graph-expansion as a `deep` option,
+   not a separate code path.
+   NOTE: a gst_rag/retrieval/core.py already exists holding _diversify (used by the
+   tests). EXTEND that module — do not create a second one or move _diversify.
+ INTERFACE CONTRACT (must hold): byte-identical ranking to today for the provision
+   route at deep=False. Prove it on the eval — zero delta — before touching multi_hop.
+ SPIKE (commands):
+     # 1. capture today's provision-route ranking on a few items
+     .venv/bin/python scripts/eval.py --no-judge --require-real --filter itc-16
+     # 2. extract the provision branch of pipeline._retrieve_for_route into
+     #    core.retrieve(deep=False), route the existing call through it
+     # 3. re-run the SAME command; the per-item hit_rank table must be identical
+ DECISION: proceed to multi_hop only after provision shows ZERO delta. If any item's
+   hit_rank moves, stop and find the drift before continuing.
+ RISK: behaviour drift. Gate every step on the eval baseline.
+
+-------------------------------------------------------------------------------
+ TASK 9 — Hierarchical controller via Self-Ask (I.2.2; consumes T6 budget)
+-------------------------------------------------------------------------------
+ PRECONDITIONS: T6 (budget, DONE) + T7 (shared core) must be complete.
+ GOAL: NEW module gst_rag/query/controller.py — the slow loop:
+   plan next sub-question -> core.retrieve(deep=True) -> read evidence + note gaps
+   -> repeat while budget.use_step() is True and evidence insufficient
+   -> synthesize when grounded, or abstain when budget exhausted.
+   Use the existing 70B via llm.client with a Self-Ask / IRCoT prompt (NO training).
+   Bound strictly by QueryBudget. Route only multi_hop/complex/ambiguous to it;
+   simple queries keep the fast single-pass path (adaptive compute).
+ SPIKE (commands):
+     # prompt-only Self-Ask over the 5 hard multi-hop golden items, measure
+     # provision_recall vs today's single-shot decompose:
+     .venv/bin/python scripts/eval.py --no-judge --require-real --filter mh-
+   Hand-prototype the Self-Ask prompt in a scratch script first; compare
+   provision_recall_at_k against the decompose baseline on those 5 items.
+ DECISION: build the controller only if Self-Ask beats decompose on provision_recall.
+ RISK: unbounded loops (mitigated by T6 — assert use_step() halts), free-tier 429s
+   (pace + cache), latency. Log step/retry counts to the audit trace.
+
+-------------------------------------------------------------------------------
+ TASK 10 — Amendment graph + POL freshness gate (I.1.4 + I.6.4)   [parallel]
+-------------------------------------------------------------------------------
+ Independent of T7/T9 — can run alongside them.
+ GOAL: at ingest, extract amendment relations ("for X substitute Y", "omitted",
+   "inserted") into graph edges (amends / supersedes). Add a POL stage that fails
+   (-> abstain) any answer citing a provision superseded BEFORE the query's as-of date.
+ SPIKE (commands):
+     # hand-label amendment edges for 3 known notifications, then craft an as-of
+     # query that should now be stale and prove POL flips it to abstain:
+     .venv/bin/python scripts/demo_query.py "ITC eligibility as of 2017-08-01"
+   Confirm the freshness check trips on the crafted stale case and leaves current
+   queries untouched.
+ DECISION: build only after the hand-labelled case proves the flip works both ways.
+ RISK: legal-correctness sensitive — needs a human-reviewed golden case set. Add
+   the crafted as-of cases to tests/eval/golden.yaml.
+
+-------------------------------------------------------------------------------
+ TASK 11 — Layout/table-aware parsing (I.1.3)   [parallel]
+-------------------------------------------------------------------------------
+ GOAL: replace flat PyMuPDF text for table-heavy notifications with a layout/table
+   extractor (Docling / Surya / a VLM) -> typed table chunks.
+ SPIKE (commands):
+     # run ONE candidate on 3 rate-notification PDFs; compare table fidelity vs the
+     # current pdfplumber path in gst_rag/ingestion/rate_tables.py:
+     .venv/bin/pip install docling        # (in a throwaway env if unsure)
+     # extract the same 3 PDFs both ways, diff the recovered rate rows
+ DECISION: adopt only if table fidelity clearly beats pdfplumber on the 3 PDFs.
+ RISK: heavy new dependency + GPU. Isolate behind the embedder-service work
+   (future_scope Phase 2/3) before adopting; do not add a GPU dep to the base install.
+
+-------------------------------------------------------------------------------
+ TASK 8 — Persist ColBERT vectors in Qdrant for scale   [ONLY IF gate proved ColBERT]
+-------------------------------------------------------------------------------
+ DO NOT START unless WAVE 1.5 kept retrieval.colbert: true AND you are hitting scale
+ (compute-on-the-fly per query becomes the bottleneck). Otherwise skip — T4's
+ on-the-fly path is sufficient.
+ GOAL: store bge-m3 colbert_vecs as a Qdrant multivector so ColBERT rerank does not
+   recompute per query.
+ SPIKE FIRST (RULE G7 — commands):
+     .venv/bin/pip show qdrant-client
+     # confirm the INSTALLED version exposes MultiVectorConfig + a MAX_SIM comparator:
+     .venv/bin/python -c "import qdrant_client.models as m; print(hasattr(m,'MultiVectorConfig'))"
+ DECISION: if the installed client lacks multivector support -> STOP. Keep T4's
+   compute-on-the-fly path. Do NOT upgrade the client without sign-off (it forces a
+   full reindex + migration of the whole corpus).
+ RISK: schema migration, dim/version coupling, full corpus reindex.
+
+
+===============================================================================
+ APPENDIX A — REPO-SPECIFIC PATTERNS TO COPY (so your code matches)
+===============================================================================
+ - Lazy singleton:           `@lru_cache` on a `get_x()` factory (see get_store).
+ - Config knob read:         `get_settings().p("section","key", default=...)`.
+ - Env override + config:    see hyde.enabled() / the Task 3 contextual.enabled().
+ - Never-raise model use:    try/except -> log.warning -> return fallback value.
+ - Settings is cached:       get_settings() is @lru_cache; tests that change a knob
+                             at runtime must patch the function/attr, not the YAML.
+ - RetrievalHit:             frozen-ish pydantic; build a NEW one to change score
+                             (see how rerank() constructs RetrievalHit(...)), or use
+                             object.__setattr__ as pipeline._append_definitions does.
+ - Chunk ids:                Chunk.make_id(doc_id, idx) == f"{doc_id}::chunk::{idx}".
+ - provision_key(chunk):     graph node key ('s16','r42') from the breadcrumb path.
+
+ APPENDIX B — COMMON PITFALLS IN THIS REPO (avoid these exact mistakes)
+ - Do NOT add a second global lock; reuse _ENCODE_LOCK / _PREDICT_LOCK / _NLI_LOCK.
+ - Do NOT call .search() on qdrant-client; the repo uses query_points (>=1.12).
+ - Do NOT assume FlagEmbedding is installed in tests — gate real-model code on
+   `is_real` / `_model() is not None` and provide the fallback.
+ - Do NOT change schema.py field names — Qdrant payloads + the frontend read them.
+ - Do NOT cache a STUB answer or score retrieval on a hash embedder (Task 2).
+ - get_settings() is cached for the process: a YAML edit needs a fresh process to
+   take effect; in a test, monkeypatch the function under test instead.
+
+ APPENDIX C — WHAT TO REPORT BACK AFTER EACH TASK
+   1. Files added/changed (paths).
+   2. Tests added + `pytest -q` result line.
+   3. For Tasks 2-5: the eval metric delta (before -> after), or why it is deferred
+      (e.g. "substrate still degraded; ran gating tests only").
+===============================================================================

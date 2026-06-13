@@ -6,12 +6,15 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from functools import lru_cache
 from typing import Optional
 
 from ..config import get_settings
 from ..logging_utils import get_logger
 from ..schema import RetrievalHit
+
+_PREDICT_LOCK = threading.Lock()
 
 log = get_logger("reranker")
 
@@ -70,6 +73,12 @@ def _model():
     return None
 
 
+def ready() -> bool:
+    """True when the real cross-encoder loaded. Forces a lazy load — call
+    only from health/startup checks, not the hot path."""
+    return _model() is not None
+
+
 def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) -> list[RetrievalHit]:
     s = get_settings()
     top_n = top_n or s.p("retrieval", "rerank_top_n", default=6)
@@ -85,7 +94,8 @@ def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) ->
     cand = int(os.getenv("RERANK_CANDIDATES", str(s.p("retrieval", "rerank_candidates", default=12))))
     pool = hits[:cand]
     pairs = [(query, h.chunk.text) for h in pool]
-    scores = model.predict(pairs)
+    with _PREDICT_LOCK:
+        scores = model.predict(pairs)
     rescored = [
         RetrievalHit(chunk=h.chunk, score=float(sc), source="rerank")
         for h, sc in zip(pool, scores)
@@ -118,6 +128,10 @@ def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) ->
             h.score += tier * nudge_unit
 
     rescored.sort(key=lambda x: x.score, reverse=True)
+    from .calibration import calibrate, enabled as _calib_on
+    if _calib_on():
+        for h in rescored:
+            h.score = calibrate(h.score)
     return rescored[:top_n]
 
 
@@ -155,7 +169,8 @@ def rerank_batched(
         if not all_pairs:
             return [[] for _ in sub_queries]
 
-        all_scores = model.predict(all_pairs)
+        with _PREDICT_LOCK:
+            all_scores = model.predict(all_pairs)
         results = []
         for (start, end, pool), (q, _) in zip(offsets, sub_queries):
             scores = all_scores[start:end]
@@ -171,6 +186,10 @@ def rerank_batched(
                     if _matches_ref(h.chunk, secs, rules):
                         h.score += spread
             rescored.sort(key=lambda x: x.score, reverse=True)
+            from .calibration import calibrate, enabled as _calib_on
+            if _calib_on():
+                for h in rescored:
+                    h.score = calibrate(h.score)
             results.append(rescored[:top_n_per_sub])
         return results
     except Exception as e:

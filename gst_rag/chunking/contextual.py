@@ -40,7 +40,11 @@ _PROMPT = (
 
 
 def enabled() -> bool:
-    return os.getenv("CONTEXTUAL_RETRIEVAL", "false").lower() == "true"
+    env = os.getenv("CONTEXTUAL_RETRIEVAL")
+    if env is not None:
+        return env.lower() == "true"
+    from ..config import get_settings
+    return bool(get_settings().p("chunking", "contextual_retrieval", default=False))
 
 
 def _load_cache() -> dict[str, str]:

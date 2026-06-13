@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from ..config import get_settings
+from ..schema import RetrievalHit
+from ..query.budget import QueryBudget
+
+from .hybrid import hybrid_retrieve
+from .reranker import rerank
+from .colbert import colbert_rerank
+from .small_to_big import expand_to_parents
+from .hyde import augment_query
+
+from ..logging_utils import get_logger
+
+log = get_logger("retrieval.core")
+
+
+def _diversify(hits: list[RetrievalHit], max_per: int = 2, limit: int = 6) -> list[RetrievalHit]:
+    """Cap hits per provision so a multi_hop answer spans every named provision rather
+    than repeating the dominant one. `hits` must already be relevance-sorted; the first
+    (best) `max_per` of each provision are kept, in order, up to `limit`."""
+    from ..graph import provision_key
+
+    out, seen = [], {}
+    for h in hits:
+        k = provision_key(h.chunk)
+        if seen.get(k, 0) < max_per:
+            out.append(h)
+            seen[k] = seen.get(k, 0) + 1
+        if len(out) >= limit:
+            break
+    return out
+
+
+def retrieve(
+    query: str,
+    flt: Any,
+    budget: Optional[QueryBudget] = None,
+    *,
+    deep: bool = False,
+    qa: Any = None,
+) -> list[RetrievalHit]:
+    """Unified retrieval entrypoint — the single budget-scaled core both the fast
+    path and the (future) hierarchical controller call.
+
+    deep=False : standard hybrid → ColBERT → cross-encoder → small-to-big → diversify
+                 (the provision / procedural path).
+    deep=True  : adds cross-reference expansion — decompose into sub-queries,
+                 batched rerank each, fetch every named provision, 2-hop graph
+                 expand, then a final full-query rerank + per-provision diversity cap
+                 (the multi_hop path). Requires `qa` (uses qa.sections/rules +
+                 decompose(qa)).
+
+    `budget` is accepted for the controller (T9) and currently unused on the
+    single-pass paths.
+    """
+    cfg = get_settings()
+    rerank_q = augment_query(query)
+
+    if not deep:
+        hits = hybrid_retrieve(query, flt)
+        hits = colbert_rerank(rerank_q, hits)
+        ranked = rerank(query, hits)
+        expanded = expand_to_parents(ranked)
+
+        if cfg.p("retrieval", "diversify_standard", default=True):
+            top_n = cfg.p("retrieval", "rerank_top_n", default=6)
+            expanded = _diversify(expanded, max_per=3, limit=top_n)
+        return expanded
+
+    # --- deep=True: multi_hop cross-reference expansion ---
+    if qa is None:
+        raise ValueError("deep=True retrieval requires the QueryAnalysis `qa`")
+
+    from ..graph import canon_ref, get_graph, provision_key
+    from ..query.decompose import decompose
+    from ..vectorstore import get_store
+    from .reranker import rerank_batched
+
+    top_n = cfg.p("retrieval", "rerank_top_n", default=6)
+    # Rerank each sub-query on ITS OWN pool and keep its best few, so the most-
+    # retrieved provision can't fill every slot and starve the others.
+    subs = list(decompose(qa))
+    sub_pairs: list[tuple[str, list]] = []
+    for sub in subs:
+        sub_hits = hybrid_retrieve(sub, flt)
+        sub_pairs.append((augment_query(sub), sub_hits))
+    sub_ranked_lists = rerank_batched(sub_pairs, top_n_per_sub=3)
+    sub_tops, picked = [], {}
+    for ranked_sub in sub_ranked_lists:
+        sub_tops.append(ranked_sub)
+        for h in ranked_sub:
+            picked.setdefault(h.chunk.chunk_id, h)
+    graph = get_graph()
+    # GUARANTEE every explicitly named provision is covered: fetch its chunk
+    # straight from the graph node map (a weak sub-query otherwise retrieves noise).
+    named = [canon_ref(f"section {s}") for s in qa.sections]
+    named += [canon_ref(f"rule {r2}") for r2 in qa.rules]
+    named_ids = [c for c in graph.chunk_ids_for(named) if c not in picked]
+    for nh in get_store().get_by_ids(named_ids):
+        picked.setdefault(nh.chunk.chunk_id, nh)
+    # graph expansion: from each named/seed provision, pull cross-referenced chunks.
+    seeds = list({provision_key(h.chunk) for lst in sub_tops for h in lst[:2]} | set(named))
+    hops = cfg.p("retrieval", "graph_hops", default=2)
+    new_ids = [cid for cid in graph.neighbors(seeds, hops=hops) if cid not in picked]
+    for nh in get_store().get_by_ids(new_ids[:20]):
+        picked.setdefault(nh.chunk.chunk_id, nh)
+    # final rerank against the FULL query, then cap per provision so the answer
+    # spans every named provision instead of repeating the dominant one.
+    ranked = rerank(rerank_q, list(picked.values()),
+                    top_n=cfg.p("retrieval", "rerank_candidates", default=20))
+    final = _diversify(expand_to_parents(ranked), max_per=2, limit=max(top_n, len(sub_tops)))
+    return final

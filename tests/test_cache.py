@@ -86,7 +86,7 @@ def test_cache_exact_repeat_hits(monkeypatch):
 
 def test_diversify_provision_route(monkeypatch):
     """_diversify caps per-provision chunks at max_per."""
-    from gst_rag.pipeline import _diversify
+    from gst_rag.retrieval.core import _diversify
     from gst_rag.schema import Chunk, DocMeta, DocType, RetrievalHit
 
     def _hit(cid: str, path: str) -> RetrievalHit:

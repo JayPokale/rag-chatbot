@@ -23,10 +23,13 @@ GROUNDING: golden facts were verified to exist in data/raw before being added
 only checks the pipeline surfaces what the uploaded corpus contains.
 
 RUN: stop the uvicorn server first (embedded Qdrant is single-writer), then
-  .venv/bin/python scripts/eval.py            # or:  make eval
+  .venv/bin/python scripts/eval.py [--pace 2] [--no-judge]   # or: make eval
+  --pace 2 is recommended on the free tier to avoid self-inflicted 429s.
 First run writes tests/eval/baseline.json. Later runs exit non-zero if any gated
 metric drops below baseline. --update-baseline to rebaseline, --no-judge to skip
-the faithfulness LLM calls.
+the faithfulness LLM calls. --force-baseline to write the baseline even when the
+run is throttle-degraded (use with caution). --pace N sleeps N seconds between
+items to avoid free-tier 429s.
 """
 from __future__ import annotations
 
@@ -60,6 +63,10 @@ GATED = ["route_accuracy", "retrieval_hit_at_k", "citation_precision",
 # Provision-level metrics use a wider regression threshold (coarser but still actionable).
 _PROV_EPS = 0.02
 EPS = 0.001
+
+# Throttle-degraded run guard: refuse to write a baseline from a degraded run.
+MAX_JUDGE_FAILURE_RATE = 0.20   # fraction of attempted judge calls that returned None
+MAX_STUB_RATE = 0.10            # fraction of answers that were stubs
 
 
 # ---------------------------------------------------------------- text matching
@@ -302,8 +309,16 @@ def run_item(item, k, judge_cache, judge_on):
         abstain_correct = ans.abstained
 
     faithfulness = None
+    # judge_attempted: True when a verdict SHOULD be obtainable (mirrors _judge_faithfulness
+    # conditions without calling the LLM a second time).
+    _stub_answer = ans.text.lstrip().startswith("[STUB")
+    judge_attempted = bool(
+        judge_on and expected_answer and not ans.abstained
+        and final_hits and not _stub_answer
+    )
     if expected_answer and not ans.abstained:
         faithfulness = _judge_faithfulness(q, ans.text, final_hits, judge_cache, judge_on)
+    judge_returned = faithfulness is not None
 
     fact_recall = None
     if key_facts and not ans.abstained:
@@ -331,7 +346,8 @@ def run_item(item, k, judge_cache, judge_on):
         "fact_recall": fact_recall, "confidence": ans.confidence,
         "provision_recall_at_k": prov_recall, "provision_mrr": prov_mrr,
         "provision_ndcg": prov_ndcg,
-        "latency_s": round(latency, 3), "stub": ans.text.lstrip().startswith("[STUB"),
+        "latency_s": round(latency, 3), "stub": _stub_answer,
+        "judge_attempted": judge_attempted, "judge_returned": judge_returned,
         "pass": row_pass,
     }
 
@@ -364,6 +380,22 @@ def aggregate(rows):
     lats = col("latency_s")
     agg["latency_p50"] = round(statistics.median(lats), 3) if lats else None
     agg["latency_p95"] = round(sorted(lats)[max(0, int(len(lats) * 0.95) - 1)], 3) if lats else None
+
+    # Reliability fields — detect throttle-degraded runs.
+    n_items = len(rows)
+    n_stub = sum(1 for r in rows if r["stub"])
+    n_judge_attempted = sum(1 for r in rows if r.get("judge_attempted"))
+    n_judge_returned = sum(1 for r in rows if r.get("judge_returned"))
+    judge_failure_rate = (
+        round((n_judge_attempted - n_judge_returned) / n_judge_attempted, 4)
+        if n_judge_attempted else 0.0
+    )
+    stub_rate = round(n_stub / n_items, 4) if n_items else 0.0
+    agg["n_stub"] = n_stub
+    agg["n_judge_attempted"] = n_judge_attempted
+    agg["n_judge_returned"] = n_judge_returned
+    agg["judge_failure_rate"] = judge_failure_rate
+    agg["stub_rate"] = stub_rate
 
     # per-route breakdown
     routes = sorted({r["route_expected"] for r in rows})
@@ -447,6 +479,23 @@ def print_aggregate(agg, baseline):
                   f"{fv(rv['retrieval_hit_at_k']):7s} {fv(rv['abstain_correctness']):7s} "
                   f"{fv(rv['provision_recall_at_k']):9s} {fv(rv['provision_mrr']):8s}")
 
+    # run health
+    degraded, reasons = is_degraded(agg)
+    print("\n=== RUN HEALTH ===")
+    print(f"  stubs:          {agg.get('n_stub', 0)} / {agg.get('n_items', 0)}"
+          f"  (stub_rate={agg.get('stub_rate', 0.0):.4f})")
+    print(f"  judge_attempted:{agg.get('n_judge_attempted', 0)}"
+          f"  returned:{agg.get('n_judge_returned', 0)}"
+          f"  failure_rate={agg.get('judge_failure_rate', 0.0):.4f}")
+    if degraded:
+        print(f"  verdict: DEGRADED — {'; '.join(reasons)}")
+    else:
+        print("  verdict: healthy")
+    # retrieval-substrate note (preflight is printed at run start)
+    if agg.get("retrieval_hit_at_k") in (0.0, None):
+        print("  note: retrieval_hit@k is 0/None — check the preflight at the "
+              "top of this run; a hash embedder or empty store yields this.")
+
 
 def check_regression(agg, baseline):
     if not baseline:
@@ -462,17 +511,83 @@ def check_regression(agg, baseline):
     return regressions
 
 
+def is_degraded(agg) -> tuple[bool, list[str]]:
+    """Return (degraded, reasons). A run is degraded when the judge failure rate
+    or stub rate exceeds acceptable thresholds, indicating free-tier throttle."""
+    reasons: list[str] = []
+    jfr = agg.get("judge_failure_rate", 0.0)
+    sr = agg.get("stub_rate", 0.0)
+    if jfr > MAX_JUDGE_FAILURE_RATE:
+        reasons.append(
+            f"judge_failure_rate {jfr:.4f} > {MAX_JUDGE_FAILURE_RATE} (LLM judge throttled)"
+        )
+    if sr > MAX_STUB_RATE:
+        reasons.append(
+            f"stub_rate {sr:.4f} > {MAX_STUB_RATE} (answer LLM throttled)"
+        )
+    return bool(reasons), reasons
+
+
+# ---------------------------------------------------------------- preflight
+def _preflight() -> dict:
+    """Print + return the realness of the retrieval substrate. A run with a
+    hash embedder, an empty store, or a missing reranker cannot produce a
+    meaningful retrieval_hit@k — the harness must say so, loudly."""
+    from gst_rag.health import model_status
+    from gst_rag.vectorstore import get_store
+
+    st = model_status(deep=True)
+    count = get_store().count()
+    st["indexed_chunks"] = count
+    print("[eval] preflight:")
+    print(f"        embedder       = {st['embedder']}")
+    print(f"        reranker       = {st['reranker']}")
+    print(f"        nli            = {st['nli']}")
+    print(f"        store_backend  = {st['store_backend']}")
+    print(f"        indexed_chunks = {count}")
+    problems = []
+    if st["embedder"] != "real":
+        problems.append("HASH EMBEDDER — dense vectors are random; retrieval is meaningless")
+    if count == 0:
+        problems.append("EMPTY STORE — nothing indexed; run scripts/ingest.py first")
+    if st["reranker"] != "ready":
+        problems.append("NO RERANKER — fusion order only; section boost disabled")
+    st["problems"] = problems
+    if problems:
+        print("[eval] !! RETRIEVAL SUBSTRATE DEGRADED:")
+        for p in problems:
+            print(f"        - {p}")
+    return st
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description="GST RAG eval harness")
     ap.add_argument("--no-judge", action="store_true", help="skip faithfulness LLM judge")
     ap.add_argument("--update-baseline", action="store_true", help="write this run as the new baseline")
+    ap.add_argument("--force-baseline", action="store_true",
+                    help="write baseline even when the run is throttle-degraded (use with caution)")
     ap.add_argument("--keep-cache", action="store_true",
                     help="don't clear the pipeline semantic cache first (faster, may mask changes)")
     ap.add_argument("--filter", default=None, help="only run items whose id contains this substring")
+    ap.add_argument("--pace", type=float, default=0.0,
+                    help="seconds to sleep between items (recommended: 2 on free LLM tier)")
+    ap.add_argument("--require-real", action="store_true",
+                    help="exit non-zero if the retrieval substrate is degraded "
+                         "(hash embedder / empty store)")
     args = ap.parse_args()
 
     OUT_DIR.mkdir(exist_ok=True)
+    preflight = _preflight()
+    retrieval_meaningful = (
+        preflight["embedder"] == "real" and preflight["indexed_chunks"] > 0
+    )
+    if not retrieval_meaningful:
+        print("[eval] retrieval metrics will be reported as N/A "
+              "(substrate degraded — see preflight above).")
+    if args.require_real and not retrieval_meaningful:
+        print("[eval] --require-real set and substrate degraded; aborting.")
+        sys.exit(3)
     items = yaml.safe_load(GOLDEN.read_text())["items"]
     if args.filter:
         items = [it for it in items if args.filter in it["id"]]
@@ -504,9 +619,11 @@ def main():
     print(f"[eval] {len(items)} items, retrieval_hit@k k={k}, judge={'off' if args.no_judge else 'on'}")
 
     rows = []
-    for it in items:
+    for idx, it in enumerate(items):
         print(f"[eval] {it['id']} ...", flush=True)
         rows.append(run_item(it, k, judge_cache, judge_on=not args.no_judge))
+        if args.pace > 0 and idx < len(items) - 1:
+            time.sleep(args.pace)
 
     agg = aggregate(rows)
     baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else None
@@ -516,17 +633,33 @@ def main():
 
     JUDGE_CACHE.write_text(json.dumps(judge_cache, indent=2))
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    report = {"ts": ts, "k": k, "aggregate": agg, "rows": rows}
+    report = {"ts": ts, "k": k, "aggregate": agg, "rows": rows, "preflight": preflight}
     (OUT_DIR / f"report-{ts}.json").write_text(json.dumps(report, indent=2))
     _write_md(OUT_DIR / f"report-{ts}.md", ts, agg, rows)
     print(f"\n[eval] wrote eval-out/report-{ts}.json + .md")
 
     base_agg = (baseline or {}).get("aggregate") if baseline else None
+    degraded, deg_reasons = is_degraded(agg)
+
     if args.update_baseline or baseline is None:
+        if degraded and not args.force_baseline:
+            print("\n" + "=" * 70)
+            print("[eval] REFUSING to write baseline from a throttle-degraded run.")
+            for r in deg_reasons:
+                print(f"  - {r}")
+            print("Re-run when the LLM tier is healthy, or pass --force-baseline to override.")
+            print("=" * 70)
+            sys.exit(2)
+        if degraded and args.force_baseline:
+            print("\n⚠  WARNING: writing baseline from a degraded run (--force-baseline).")
+            for r in deg_reasons:
+                print(f"  - {r}")
         BASELINE.write_text(json.dumps(report, indent=2))
         print(f"[eval] baseline {'updated' if baseline else 'created'} -> tests/eval/baseline.json")
         regressions = []
     else:
+        if degraded:
+            print(f"\n⚠  WARNING: regression check ran on a degraded run — {'; '.join(deg_reasons)}")
         regressions = check_regression(agg, base_agg)
 
     if regressions:
@@ -542,6 +675,19 @@ def _write_md(path, ts, agg, rows):
     lines = [f"# GST RAG eval — {ts}", "", "## Aggregate", ""]
     lines += [f"- **{m}**: {agg.get(m)}" for m in all_metrics]
     lines += [f"- passing: {agg['n_pass']}/{agg['n_items']}"]
+
+    # run health section
+    degraded, reasons = is_degraded(agg)
+    verdict = f"DEGRADED — {'; '.join(reasons)}" if degraded else "healthy"
+    lines += [
+        "", "## Run health", "",
+        f"- stubs: {agg.get('n_stub', 0)} / {agg.get('n_items', 0)}"
+        f"  (stub_rate={agg.get('stub_rate', 0.0):.4f})",
+        f"- judge_attempted: {agg.get('n_judge_attempted', 0)}"
+        f"  returned: {agg.get('n_judge_returned', 0)}"
+        f"  failure_rate={agg.get('judge_failure_rate', 0.0):.4f}",
+        f"- verdict: **{verdict}**",
+    ]
     by_route = agg.get("by_route", {})
     if by_route:
         lines += ["", "## Per-route", "",
