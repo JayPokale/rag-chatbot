@@ -5,6 +5,8 @@ __pycache__/
 data/audit/
 data/raw/*.pdf
 data/raw/**/*.pdf
+# case-law corpus (~338MB, 17k .md) — belongs in the SEPARATE ref index, not the repo
+data/raw/cases_md/
 *.egg-info/
 .pytest_cache/
 
@@ -35,6 +37,7 @@ data/.section_cache.json
 eval-out/
 data/.hyde_cache.json
 qdrant_data_cases/
+qdrant_data_cases_build/
 data_cases/
 
 # scratch / ppt build artifacts

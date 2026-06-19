@@ -19,9 +19,10 @@ GST isn't one retrieval problem — it's three. The pipeline **routes each query
 
 | Query type | Engine |
 | --- | --- |
-| 🔎 **Provision / interpret** | Hybrid RAG (dense + sparse) |
+| 🔎 **Provision / interpret** | Hybrid RAG (dense + sparse) — statute + case-law dual index |
 | 🔢 **Rate / HSN lookup** | Text-to-SQL (exact, bitemporal) |
 | 🔗 **Multi-hop / cross-ref** | Graph traversal |
+| 🧮 **Computation** | Deterministic engine — interest · late fee · ITC reversal · GST-on-amount |
 | 💬 **Chitchat / meta** | Direct reply (no retrieval) — greetings, "who are you", thanks |
 
 On top of routing: **bitemporal law** (what was valid *then* vs *now*), **small-to-big** retrieval,
@@ -76,7 +77,7 @@ flowchart TD
 
     R -->|rate / HSN| SQL["🔢 Text-to-SQL<br/>bitemporal Postgres<br/>auto-extracted rate tables"]
 
-    R -->|computation| COMP["🧮 Computation engine<br/>interest · late fee · ITC reversal<br/>refund Rule 89(4) · pure functions"]
+    R -->|computation| COMP["🧮 Computation engine<br/>interest · late fee · ITC reversal<br/>GST-on-amount · pure functions"]
 
     R -->|provision / procedural| DEFN["📖 Definition inject<br/>§2 term lookup → append<br/>definition chunks to context"]
     DEFN --> HYDE["🔮 HyDE<br/>hypothetical statutory passage<br/>disk-cached · 70B · throttle-safe"]
@@ -163,7 +164,8 @@ halting on a `QueryBudget`), and adds a **POL freshness/policy gate** for bitemp
 **Shipped:** shared retrieval core (`retrieve(query, flt, budget, *, deep)`) · hierarchical
 Self-Ask controller (bounded by `QueryBudget`) · ColBERT late-interaction tier · reranker
 calibration · **security gate (injection scan + PII redaction, input *and* output)** ·
-**deterministic computation engine (interest §50 · late fee §47 · ITC reversal Rule 42)** ·
+**deterministic computation engine (interest §50 · late fee §47 · ITC reversal Rule 42 · GST-on-amount)** ·
+**dual-index retrieval (statute primary + case-law reference, soft statute-first)** ·
 **POL gate (policy + bitemporal freshness + citation coverage + amendment provenance)** ·
 **ambiguity→clarify (quick-reply chips)** · **amendment graph (supersede edges from notif
 text, no reingest)** · **observability/SLO (`GET /metrics`)** · model-health gate + eval
@@ -274,7 +276,8 @@ embedded fallback** when its server is down — the app never hard-fails on a mi
 
 | Store | Role | Why this store | Down → fallback |
 |-------|------|----------------|-----------------|
-| **Qdrant** | dense+sparse vectors (bge-m3 hybrid) | ANN over millions of chunks | embedded file mode (`./qdrant_data`) → in-memory |
+| **Qdrant** (primary) | dense+sparse vectors (bge-m3 hybrid) — **statute / rules / circulars** | ANN over millions of chunks | embedded file mode (`./qdrant_data`) → in-memory |
+| **Qdrant** (reference) | **case-law** secondary index, same vector space | judgments reach the reranker without diluting the statute index; soft statute-first demotion | optional — `QDRANT_PATH_REF` unset → single-index, no-op |
 | **Postgres** | rate/HSN facts, **bi-temporal** | exact numbers + audit "what did we know on date Y" (valid-time × transaction-time) | in-memory seed (`data/rates_seed.json`) |
 | **Neo4j** | cross-reference graph (`Provision-[:REFERS_TO]->Provision`) | multi-hop "how does §16 interact with Rule 42" traversal | in-memory adjacency, **replayed from Qdrant at API startup** |
 | **Redis** | semantic answer cache | repeat-query latency; RediSearch HNSW vector index (linear-scan fallback) | in-memory list |
@@ -314,6 +317,47 @@ offline tests + demos are unaffected.
 
 ---
 
+## ⚖️ Dual-index retrieval (statute + case-law)
+
+GST answers cite **bare law** first, but case-law is a useful *reference* layer. Rather than
+dump ~17k judgments into the statute index (and drown precise section lookups), case-law lives
+in a **separate Qdrant index** on the same bge-m3 vector space:
+
+- **Primary** (`QDRANT_PATH`, `./qdrant_data`) — Acts · Rules · Notifications · Circulars (~3.3k chunks).
+- **Reference** (`QDRANT_PATH_REF`, `./qdrant_data_cases`) — case-law headnotes.
+
+At query time `hybrid_retrieve` searches **both** and merges the pools at **equal RRF weight**, so
+case candidates reach the cross-encoder. Statute priority is then applied as a *soft post-rerank
+demotion* (`retrieval.reference_weight`, default `0.85`) — **on the sort key only**, so a case-only
+query keeps its true relevance score for the confidence gate (it isn't pushed under the abstain
+threshold just because its best hit is a case). Config:
+
+```yaml
+retrieval:
+  reference_enabled: true     # query the secondary index when QDRANT_PATH_REF is set
+  reference_weight: 0.85      # statute-first ordering bias (<1.0); 1.0 = no preference
+```
+
+**Headnote-only chunking** keeps the case index small. A full judgment (procedural history,
+arguments, …) chunks into dozens of passages; for a *reference* corpus only the headnote / HELD
+matters. `chunking.cases_summary_only` skips everything but whitelisted headings → **~1 chunk per
+case** (13× smaller, far faster CPU search):
+
+```yaml
+chunking:
+  cases_summary_only: true
+  cases_keep_headings: []     # [] = headnote only; e.g. ["HELD"] also keeps the HELD section
+```
+
+Re-ingest the case corpus into its own index with a resumable, disk-backed run:
+
+```bash
+QDRANT_PATH=$PWD/qdrant_data_cases GST_DATA_DIR=$PWD/data_cases \
+  bash scripts/reingest_cases.sh          # FRESH=1 to wipe and rebuild
+```
+
+---
+
 ## 💬 Web UI
 
 A **lightweight** chat frontend (React + Vite + Tailwind v4 + lucide icons — no heavy UI deps)
@@ -336,6 +380,29 @@ abstention / debate / grounding-verifier flags · multi-chat sidebar · 👍/�
 - **Animated thinking trail** — while the backend processes, a live `ActivityTrail` streams real pipeline events ("Identified §16", "Found 6 passages", "Verifying…") with step-in / shimmer / pulse-ring CSS animations; trail vanishes and the full answer appears at once when done (no partial token drip)
 - **Type while busy** — composer textarea stays editable; send is blocked until generation completes; placeholder shows "Type your next question…"
 - **Stop button** — replaces Send while generating; aborts the stream via `AbortController`, drops the in-progress draft cleanly (whole answer or nothing), frees the composer for a new query immediately
+
+---
+
+## 🌐 Public demo + login gate
+
+`scripts/serve_demo.sh` is a one-command launcher for a shared GPU/compute node: it copies the
+indexes into `/dev/shm`, starts uvicorn, waits until `/health` is green, then runs a
+**Cloudflare named tunnel** in the foreground (uvicorn + tunnel co-located on one node, so no
+502 from a node mismatch).
+
+A built-in **login gate** keeps the public URL from burning compute. It is **off by default**
+(local dev unchanged) and turns **on automatically when `APP_PASSWORD` is set**:
+
+```bash
+export APP_USERNAME=admin APP_PASSWORD='your-pass'   # gate ON when APP_PASSWORD is set
+export APP_SECRET='long-random-string'               # cookie-signing secret (auto-generated if unset)
+bash scripts/serve_demo.sh
+```
+
+- Unauthenticated API calls → `401`; unauthenticated `/` → login page.
+- Open paths: `/login`, `/logout`, `/health`, `/favicon.ico`, `/assets`.
+- Session cookie (no `max_age`) — closing the browser forces re-login.
+- Creds live in **env vars only**, never in the repo. Constant-time compare (`hmac.compare_digest`).
 
 ---
 
@@ -370,17 +437,18 @@ rag-chatbot/
 │   │   ├── router.py            # route → provision/rate/multi-hop/computation/chitchat
 │   │   ├── chitchat.py          # direct reply for greetings / meta / thanks (no retrieval)
 │   │   ├── decompose.py         # multi-hop sub-query planner
+│   │   ├── complexity.py        # complexity gate → escalate only genuinely-complex queries
 │   │   ├── controller.py        # hierarchical Self-Ask controller (bounded loop)
 │   │   ├── budget.py            # per-query step/retry budget (bounds the controller)
 │   │   └── definitions.py       # §2 term extraction + lookup (6.B)
 │   ├── compute/                 # deterministic GST calculators (interest/late-fee/reversal)
-│   │   ├── engine.py            # pure formulae: §50 interest · §47 late fee · Rule 42
+│   │   ├── engine.py            # pure formulae: §50 interest · §47 late fee · Rule 42 · GST-on-amount
 │   │   └── route.py             # detect calc intent + extract operands (abstain if unsure)
 │   ├── verify/
 │   │   └── pol.py               # POL gate: policy + bitemporal freshness + citation coverage
 │   ├── retrieval/
-│   │   ├── core.py             # shared retrieval core: retrieve(…, deep) — fast + multi_hop
-│   │   ├── hybrid.py            # dense + sparse + weighted RRF fusion
+│   │   ├── core.py             # shared retrieval core: retrieve(…, deep) + dual-index statute-first
+│   │   ├── hybrid.py            # dense + sparse + weighted RRF · merges primary + reference index
 │   │   ├── reranker.py          # cross-encoder + section-aware boost (batched)
 │   │   ├── colbert.py           # ColBERT late-interaction MaxSim tier (on-the-fly)
 │   │   ├── calibration.py       # logistic calibration of rerank logits → [0,1]
@@ -411,8 +479,10 @@ rag-chatbot/
 │       └── App.tsx · main.tsx
 │
 ├── configs/      models.yaml · pipeline.yaml
-├── data/         raw/ (source PDFs) · rates_seed.json
+├── data/         raw/ (source PDFs · cases_md/ case-law, git-ignored) · rates_seed.json
 ├── scripts/      ingest · init_db · eval · demo_query · remove_doc
+│                 reingest_cases.sh (case-law → ref index) · serve_demo.sh (tunnel + login gate)
+│                 diag_caselaw.py (case-law retrieval diagnostic)
 ├── tests/
 │   ├── eval/golden.yaml         # 150-item GST golden set (125 tests pass offline (Cycle 2))
 │   └── test_*.py                # grader · cache · graph · RRF · NLI · pipeline
