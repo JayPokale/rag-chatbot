@@ -33,6 +33,11 @@ _CHAPTER = re.compile(r"^[ \t*]*CHAPTER\s+([IVXLCDM]+|\d+)\b", re.M | re.I)
 # layout heading sentinel emitted by ingestion.layout: \x1fHEADING\x1f<level>\x1f<text>
 _LHEAD = re.compile(rf"^{re.escape(HEAD_PREFIX)}(\d+){re.escape(HSEP)}(.*)$", re.M)
 _MARKER = re.compile(rf"{re.escape(HEAD_PREFIX)}\d+{re.escape(HSEP)}")
+# markdown ATX heading ("## FACTS", "### HELD") — the structure of case-law .md docs,
+# which carry NO statute anchors and would otherwise fall to the per-sentence semantic
+# splitter (embeds at chunk-time = slow + over-fragmented).
+_MDHEAD = re.compile(r"^(#{1,6})\s+(\S.*)$", re.M)
+_MIN_MD_HEADS = 1          # >= this many markdown headings => treat as a markdown doc
 # cross-refs to capture as graph edges
 _XREF = re.compile(
     r"\b(?:section|sec\.?|rule|notification|circular)\s*"
@@ -77,6 +82,18 @@ class LegalSplitter:
         self.min_piece_tokens = max(24, self.max_tokens // 12)
         self.overlap_sentences = int(s.p("chunking", "overlap_sentences", default=1) or 0)
         self.semantic_fallback = bool(s.p("chunking", "semantic_fallback", default=True))
+        # markdown case-law path: paragraph-pack (deterministic, no chunk-time embed)
+        # instead of per-sentence semantic_split. Set per-document in _segments.
+        self.case_markdown = bool(s.p("chunking", "case_markdown", default=True))
+        # Reference (case-law) index slimming: keep only the headnote (self-contained
+        # catchline + holding summary) plus the listed sections (default HELD = the
+        # ratio). Drops FACTS / CASE REVIEW / CASES REFERRED TO / ORDER from the index
+        # -> ~2-3 chunks/case instead of ~13. Cuts index size + brute-force search ~5x.
+        # The full text is still kept as parent text for /document + /section display.
+        self.cases_summary_only = bool(s.p("chunking", "cases_summary_only", default=False))
+        keep = s.p("chunking", "cases_keep_headings", default=["HELD"]) or []
+        self.cases_keep_heads = {h.upper() for h in keep}
+        self._md_doc = False
         self.inject_parent = (
             inject_parent
             if inject_parent is not None
@@ -102,6 +119,7 @@ class LegalSplitter:
         single block that the semantic/window splitter handles.
         """
         clean = _strip_markers(text)
+        self._md_doc = False
         legal = [(m.start(), f"Section {m.group(1)}") for m in _SECTION.finditer(clean)]
         legal += [(m.start(), f"Rule {m.group(1)}") for m in _RULE.finditer(clean)]
         legal.sort()
@@ -113,9 +131,58 @@ class LegalSplitter:
         if len(layout) >= 2:
             return self._layout_segments(text, layout)
 
-        # no structure at all: one block, sized later by semantic/window split
+        # markdown case-law: split on ATX headings, paragraph-pack each (no chunk-time
+        # embed). Triggered only by real markdown structure, so statute/circulars are
+        # untouched.
+        if self.case_markdown and len(_MDHEAD.findall(clean)) >= _MIN_MD_HEADS:
+            self._md_doc = True
+            return self._markdown_segments(clean)
+
+        # no structure at all: one block. A headingless markdown/case doc still
+        # paragraph-packs deterministically (no chunk-time embed); only when
+        # case_markdown is off does this fall to the semantic/window split.
         body = clean.strip()
+        if body and self.case_markdown:
+            self._md_doc = True
         return [("", body, "")] if body else []
+
+    def _markdown_segments(self, clean: str):
+        """Split a markdown doc at ATX headings into (header, body, "") units. The
+        preamble before the first heading (the case headnote) is kept as its own
+        unit. Bodies are paragraph-packed by _maybe_subsplit, not semantic-split."""
+        heads = [(m.start(), m.group(2).strip()[:80]) for m in _MDHEAD.finditer(clean)]
+        out: list[tuple[str, str, str]] = []
+        pre = clean[: heads[0][0]].strip()
+        if pre:
+            out.append(("", pre, ""))                 # headnote — always kept
+        for i, (pos, header) in enumerate(heads):
+            end = heads[i + 1][0] if i + 1 < len(heads) else len(clean)
+            body = clean[pos:end].strip()
+            if not body:
+                continue
+            # summary-only: index headnote + whitelisted sections (e.g. HELD); skip the
+            # rest. Match on the heading's leading word so "HELD", "## HELD" variants and
+            # "HELD (contd.)" all hit. Headnote (no header) already appended above.
+            if self.cases_summary_only:
+                lead = header.lstrip("# ").strip().upper().split()[:1]
+                if not lead or lead[0] not in self.cases_keep_heads:
+                    continue
+            out.append((header, body, ""))
+        return out
+
+    def _paragraph_split(self, body: str, budget: int) -> Iterable[str]:
+        """Pack blank-line-separated paragraphs up to `budget` (deterministic, no
+        embedding). An over-budget paragraph is sentence-windowed. This is the
+        markdown/case path's stand-in for semantic_split."""
+        paras = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
+        buf: list[str] = []
+        for p in paras:
+            if buf and count_tokens(" ".join(buf + [p])) > budget:
+                yield "\n\n".join(buf)
+                buf = []
+            buf.append(p)
+        if buf:
+            yield "\n\n".join(buf)
 
     def _statute_segments(self, clean: str, anchors: list[tuple[int, str]]):
         chapters = [(m.start(), f"Chapter {m.group(1).upper()}") for m in _CHAPTER.finditer(clean)]
@@ -156,6 +223,9 @@ class LegalSplitter:
             # chapeau "...only if—" and conditions travel together); break only an
             # over-budget sub-section, and then at clause/proviso boundaries.
             pieces = list(self._statute_subsplit(body, budget)) or [body]
+        elif self._md_doc:
+            # markdown case-law: deterministic paragraph packing (no chunk-time embed)
+            pieces = list(self._paragraph_split(body, budget)) or [body]
         elif self.semantic_fallback:
             # unstructured prose: split on meaning shifts
             pieces = semantic_split(body, budget)

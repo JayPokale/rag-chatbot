@@ -50,7 +50,12 @@ GROQ_MODELS = {
 OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 OPENROUTER_MODELS = {
     "primary": "meta-llama/llama-3.3-70b-instruct:free",
-    "small": "meta-llama/llama-3.1-8b-instruct:free",
+    # NOTE: the old small id "meta-llama/llama-3.1-8b-instruct:free" now 404s on
+    # OpenRouter (removed/renamed), which silently broke the small-model fallback
+    # (chitchat / condense / verifier / contextual). Point it at the known-working
+    # 70B :free id so the fallback chain actually serves. Override with
+    # OPENROUTER_MODEL_SMALL once a valid small free id is confirmed.
+    "small": "meta-llama/llama-3.3-70b-instruct:free",
 }
 
 

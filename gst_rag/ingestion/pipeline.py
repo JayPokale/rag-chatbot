@@ -40,8 +40,8 @@ def ingest_document(text: str, meta: DocMeta, doc_head: str | None = None) -> in
         before = len(chunks)
         chunks = get_deduper().filter_new(chunks)
         if len(chunks) < before:
-            log.info("dedup: kept %d/%d chunks (%d repeats dropped) for %s",
-                     len(chunks), before, before - len(chunks), meta.cite_label())
+            log.debug("dedup: kept %d/%d chunks (%d repeats dropped) for %s",
+                      len(chunks), before, before - len(chunks), meta.cite_label())
         if not chunks:
             return 0
     # contextual retrieval (flag-gated): prepend a 1-line LLM context to each chunk
@@ -81,7 +81,7 @@ def ingest_document(text: str, meta: DocMeta, doc_head: str | None = None) -> in
             get_cache().invalidate_topic(meta.title.split()[0] if meta.title else "gst")
         except Exception:
             pass
-    log.info("ingested %s -> %d chunks", meta.cite_label(), len(chunks))
+    log.debug("ingested %s -> %d chunks", meta.cite_label(), len(chunks))
     return len(chunks)
 
 

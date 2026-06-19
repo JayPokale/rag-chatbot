@@ -23,7 +23,7 @@ def _rrf(weighted_lists: list[tuple[list[RetrievalHit], float]], k: int = 60) ->
     fused = []
     for cid, sc in scores.items():
         h = best[cid]
-        fused.append(RetrievalHit(chunk=h.chunk, score=sc, source="hybrid"))
+        fused.append(RetrievalHit(chunk=h.chunk, score=sc, source="hybrid", origin=h.origin))
     fused.sort(key=lambda x: x.score, reverse=True)
     # backstop dedup, consistent with the ingest-time policy (dedup.cross_doc): by
     # default collapse only an identical passage from the SAME doc (key = doc_id+hash),
@@ -67,7 +67,22 @@ def hybrid_retrieve(query: str, flt: Optional[dict] = None, top_k: Optional[int]
     sparse_w = float(s.p("retrieval", "sparse_weight", default=1.0))
     dense_hits = store.search_dense(dense_vec, top_k, flt)
     sparse_hits = store.search_sparse(sparse_vec, top_k, flt)
-    fused = _rrf([(dense_hits, dense_w), (sparse_hits, sparse_w)])
+    lists = [(dense_hits, dense_w), (sparse_hits, sparse_w)]
+    # SECONDARY reference index (e.g. case-law): query it too and merge at EQUAL weight
+    # so reference candidates reach the cross-encoder reranker (a low RRF weight here
+    # would push them below the rerank window and silently exclude them for case-only
+    # queries). Statute PRIORITY is applied later as a soft post-rerank demotion, not
+    # by starving the candidate pool. No-op when QDRANT_PATH_REF is unset.
+    if s.p("retrieval", "reference_enabled", default=True):
+        from ..vectorstore import get_ref_store
+
+        ref = get_ref_store()
+        if ref is not None:
+            rd = [h.model_copy(update={"origin": "reference"}) for h in ref.search_dense(dense_vec, top_k, flt)]
+            rs = [h.model_copy(update={"origin": "reference"}) for h in ref.search_sparse(sparse_vec, top_k, flt)]
+            lists.append((rd, dense_w))
+            lists.append((rs, sparse_w))
+    fused = _rrf(lists)
     if trace is not None:
         trace["dense"] = dense_hits
         trace["sparse"] = sparse_hits

@@ -5,6 +5,7 @@ ingestion + retrieval + tests run without infra.
 """
 from __future__ import annotations
 
+import os
 import re
 import uuid
 from datetime import date
@@ -16,6 +17,21 @@ from ..logging_utils import get_logger
 from ..schema import Chunk, RetrievalHit
 
 log = get_logger("vectorstore")
+
+
+def _store_parent_text() -> bool:
+    """Whether to persist each chunk's parent_text in the payload.
+
+    parent_text (the whole parent section, repeated on every sub-chunk) is the
+    single biggest payload cost — dropping it shrinks a large local index ~3-5×.
+    expand_to_parents() degrades gracefully when it is absent (no small-to-big
+    parent expansion, the matched chunk itself is used). Default ON to preserve
+    behaviour; set STORE_PARENT_TEXT=0 (or vectorstore.store_parent_text: false)
+    for big, space-constrained corpora."""
+    v = os.getenv("STORE_PARENT_TEXT")
+    if v is not None:
+        return v.strip().lower() not in ("0", "false", "no", "")
+    return bool(get_settings().p("vectorstore", "store_parent_text", default=True))
 
 
 def ensure_collection(client, collection: str, dim: int, *,
@@ -263,12 +279,16 @@ class _MemoryStore:
 
 
 class VectorStore:
-    def __init__(self) -> None:
+    def __init__(self, path: Optional[str] = None, collection: Optional[str] = None) -> None:
         s = get_settings()
-        self.collection = s.qdrant_collection
+        self.collection = collection or s.qdrant_collection
         self._client = None
         self._mem = _MemoryStore()
         self.backend = "memory"   # server | embedded | memory  (reported by /health)
+        # When an explicit `path` is given (a secondary/reference index), use embedded
+        # file mode on THAT path only — never the shared server, which is the primary.
+        explicit_path = path is not None
+        qpath = path if explicit_path else s.qdrant_path
         try:
             from qdrant_client import QdrantClient
         except Exception as e:
@@ -278,8 +298,9 @@ class VectorStore:
         # Precedence: shared SERVER (no single-writer lock — ingest + API share one
         # store) when QDRANT_URL is reachable; else EMBEDDED file mode (no Docker,
         # single writer); else pure in-memory. Server first is what makes a separate
-        # `make ingest` visible to a running API.
-        if s.qdrant_url:
+        # `make ingest` visible to a running API. A reference index (explicit path)
+        # skips the server and goes straight to its own embedded file.
+        if not explicit_path and s.qdrant_url:
             try:
                 c = QdrantClient(url=s.qdrant_url, timeout=3)
                 c.get_collections()  # ping — only this round-trips
@@ -288,11 +309,11 @@ class VectorStore:
                 log.info("connected qdrant server @ %s", s.qdrant_url)
             except Exception as e:
                 log.warning("qdrant server unreachable (%s); trying embedded", e)
-        if self._client is None and s.qdrant_path:
+        if self._client is None and qpath:
             try:
-                self._client = QdrantClient(path=s.qdrant_path)
+                self._client = QdrantClient(path=qpath)
                 self.backend = "embedded"
-                log.info("qdrant embedded @ %s", s.qdrant_path)
+                log.info("qdrant embedded @ %s", qpath)
             except Exception as e:
                 log.warning("qdrant embedded unavailable (%s)", e)
 
@@ -319,6 +340,7 @@ class VectorStore:
             return
         from qdrant_client import models as qm
 
+        keep_parent = _store_parent_text()
         points = []
         for ch, dv, sv in zip(chunks, dense, sparse):
             points.append(
@@ -337,7 +359,9 @@ class VectorStore:
                         "chunk_id": ch.chunk_id,
                         "doc_id": ch.doc_id,
                         "text": ch.text,
-                        "parent_text": ch.parent_text,
+                        # parent_text is the biggest payload cost; drop it on
+                        # space-constrained ingests (small-to-big degrades gracefully).
+                        "parent_text": ch.parent_text if keep_parent else None,
                         "parent_section_path": ch.parent_section_path,
                         "cross_refs": ch.cross_refs,
                         "content_hash": ch.content_hash,
@@ -617,6 +641,22 @@ class VectorStore:
 @lru_cache
 def get_store() -> VectorStore:
     return VectorStore()
+
+
+@lru_cache
+def get_ref_store() -> Optional["VectorStore"]:
+    """The optional SECONDARY / reference index (e.g. case-law), opened embedded on
+    QDRANT_PATH_REF. Returns None when unset or unavailable so callers no-op cleanly
+    (single-index behaviour). bge-m3 = same vector space as the primary, so hits merge."""
+    s = get_settings()
+    if not s.qdrant_path_ref:
+        return None
+    st = VectorStore(path=s.qdrant_path_ref, collection=s.qdrant_collection_ref)
+    if st.backend == "memory":      # nothing actually opened
+        log.warning("reference index QDRANT_PATH_REF=%s unavailable", s.qdrant_path_ref)
+        return None
+    log.info("reference index @ %s (collection=%s)", s.qdrant_path_ref, s.qdrant_collection_ref)
+    return st
 
 
 def active_filter(as_of: Optional[date] = None, doc_types: Optional[list[str]] = None) -> dict:

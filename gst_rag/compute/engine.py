@@ -35,6 +35,28 @@ def interest_section_50(tax: float, days: int, annual_rate: float = 0.18) -> Cal
     )
 
 
+def gst_on_amount(amount: float, rate_pct: float, intra_state: bool = True) -> CalcResult:
+    """GST on a taxable value at an explicitly supplied rate (no HSN lookup — the rate
+    is taken as given by the user). Splits into CGST+SGST for an intra-state supply,
+    or IGST for inter-state. Pure arithmetic; the route only invokes this when the
+    query carries both an amount and an explicit rate, so nothing is guessed."""
+    if amount < 0 or rate_pct < 0:
+        raise ValueError("amount and rate must be non-negative")
+    tax = round(amount * rate_pct / 100.0, 2)
+    half = round(tax / 2.0, 2)
+    total = round(amount + tax, 2)
+    split = (f"CGST ₹{half:,.2f} + SGST ₹{half:,.2f}" if intra_state
+             else f"IGST ₹{tax:,.2f}")
+    return CalcResult(
+        "gst_on_amount", tax,
+        f"GST = ₹{amount:,.2f} × {rate_pct:g}% = ₹{tax:,.2f}  ({split}); "
+        f"invoice total = ₹{total:,.2f}",
+        "tax = taxable value × rate (rate as supplied; verify the HSN/SAC rate for the "
+        "specific goods/services against the applicable notification)",
+        {"amount": amount, "rate_pct": rate_pct, "intra_state": intra_state},
+    )
+
+
 def late_fee_section_47(days: int, nil: bool = False, per_day: float | None = None,
                         cap: float = 5000.0) -> CalcResult:
     """Late fee for delayed return, Section 47 CGST Act. Per-day amount follows the

@@ -34,3 +34,8 @@ data/.section_cache.json
 # eval harness outputs (reports + judge cache); baseline.json IS committed
 eval-out/
 data/.hyde_cache.json
+qdrant_data_cases/
+data_cases/
+
+# scratch / ppt build artifacts
+tmp/

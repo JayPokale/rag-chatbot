@@ -48,6 +48,7 @@ def _load_manifest(manifest_path: Path) -> dict:
 
 def _save_manifest(manifest: dict, manifest_path: Path) -> None:
     """Atomic write: write to .tmp then os.replace — never leaves a half-written file."""
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(str(manifest_path) + ".tmp")
     tmp.write_text(json.dumps(manifest, indent=2))
     os.replace(tmp, manifest_path)
@@ -70,8 +71,17 @@ def ingest_corpus(
 
     n_ok = n_failed = n_skipped = total_chunks = 0
     failures: list[dict] = []
+    total = len(paths) if hasattr(paths, "__len__") else None
+    progress_every = int(os.getenv("INGEST_PROGRESS_EVERY", "100"))
 
-    for p in paths:
+    for i, p in enumerate(paths, 1):
+        # periodic progress so a long run shows how far it is (every Nth doc, skips included)
+        if progress_every and i % progress_every == 0:
+            of = f"/{total}" if total else ""
+            pct = f" ({100 * i // total}%)" if total else ""
+            log.info("[progress] %d%s%s | ok=%d failed=%d skipped=%d chunks=%d",
+                     i, of, pct, n_ok, n_failed, n_skipped, total_chunks)
+
         p_str = str(p)
 
         # Resume: skip already-done paths unless retry_failed is set and this was failed.

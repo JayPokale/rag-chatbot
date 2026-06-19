@@ -34,6 +34,26 @@ def _diversify(hits: list[RetrievalHit], max_per: int = 2, limit: int = 6) -> li
     return out
 
 
+def _reference_preference(hits: list[RetrievalHit]) -> list[RetrievalHit]:
+    """Soft statute-first preference: ORDER reference (case-law) hits as if their rerank
+    score were multiplied by reference_weight (<1), so on a close call the authoritative
+    statute wins, but a strongly-relevant case still outranks an irrelevant statute chunk.
+
+    The demotion is applied to the SORT KEY ONLY — each hit keeps its true rerank score.
+    The confidence gate (and the UI) read `.score`, so a case-ONLY query (no statute
+    competitor) is no longer pushed under the abstain threshold purely because its best
+    hit is a case; statute-vs-case ordering is unchanged. No-op when no reference hits."""
+    cfg = get_settings()
+    w = float(cfg.p("retrieval", "reference_weight", default=0.85))
+    if w >= 1.0 or not any(getattr(h, "origin", "primary") == "reference" for h in hits):
+        return hits
+
+    def sort_key(h: RetrievalHit) -> float:
+        return h.score * w if getattr(h, "origin", "primary") == "reference" else h.score
+
+    return sorted(hits, key=sort_key, reverse=True)
+
+
 def _cos(a: list[float], b: list[float]) -> float:
     import math
     d = sum(x * y for x, y in zip(a, b))
@@ -72,6 +92,29 @@ def mmr_select(hits: list[RetrievalHit], k: int, lam: float = 0.5) -> list[Retri
     return [hits[i] for i in selected]
 
 
+def _merge_named_provisions(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
+    """Prepend the chunks of any explicitly-named provision (graph fetch) that the
+    hybrid pool missed, so a section-named question can't lose its own provision to a
+    recall gap. Capped per node by the graph. Never raises — returns hits on any error."""
+    secs = list(getattr(qa, "sections", []) or [])
+    rules = list(getattr(qa, "rules", []) or [])
+    if not (secs or rules):
+        return hits
+    try:
+        from ..graph import canon_ref, get_graph
+        from ..vectorstore import get_store
+        keys = [canon_ref(f"section {s}") for s in secs] + [canon_ref(f"rule {r}") for r in rules]
+        have = {h.chunk.chunk_id for h in hits}
+        new_ids = [c for c in get_graph().chunk_ids_for(keys) if c not in have]
+        if not new_ids:
+            return hits
+        extra = get_store().get_by_ids(new_ids)
+        return extra + hits  # prepend -> inside the rerank candidate window
+    except Exception as e:
+        log.debug("named-provision fetch skipped: %s", e)
+        return hits
+
+
 def retrieve(
     query: str,
     flt: Any,
@@ -99,8 +142,15 @@ def retrieve(
 
     if not deep:
         hits = hybrid_retrieve(query, flt)
+        # Guarantee a NAMED provision is in the candidate pool: "conditions under §16"
+        # must not miss §16's own chunk to a hybrid recall gap. Graph-fetch the named
+        # provisions and PREPEND (so they fall inside the rerank candidate window),
+        # then the cross-encoder + section boost decide final order. Mirrors the
+        # multi_hop named-fetch. No-op when nothing is named / graph is empty.
+        if qa is not None and cfg.p("retrieval", "named_provision_fetch", default=False):
+            hits = _merge_named_provisions(qa, hits)
         hits = colbert_rerank(rerank_q, hits)
-        ranked = rerank(query, hits)
+        ranked = _reference_preference(rerank(query, hits))
         expanded = expand_to_parents(ranked)
 
         if cfg.p("retrieval", "diversify_standard", default=True):
@@ -151,7 +201,7 @@ def retrieve(
         picked.setdefault(nh.chunk.chunk_id, nh)
     # final rerank against the FULL query, then cap per provision so the answer
     # spans every named provision instead of repeating the dominant one.
-    ranked = rerank(rerank_q, list(picked.values()),
-                    top_n=cfg.p("retrieval", "rerank_candidates", default=20))
+    ranked = _reference_preference(rerank(rerank_q, list(picked.values()),
+                    top_n=cfg.p("retrieval", "rerank_candidates", default=20)))
     final = _diversify(expand_to_parents(ranked), max_per=2, limit=max(top_n, len(sub_tops)))
     return final

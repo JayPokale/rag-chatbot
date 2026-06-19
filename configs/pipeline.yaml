@@ -12,6 +12,20 @@ retrieval:
   dense_weight: 0.6         # weighted RRF (active)
   sparse_weight: 0.4
   small_to_big: true        # search small chunks, feed parent sections
+  reference_enabled: true   # query a SECONDARY index (QDRANT_PATH_REF, e.g. case-law)
+                            #   alongside the primary statute index. Candidates merge at
+                            #   EQUAL weight (cases reach the reranker); No-op unless set.
+  reference_weight: 0.85    # SOFT statute-first preference: reference (case) rerank scores
+                            #   are multiplied by this AFTER reranking, so statute wins close
+                            #   calls but a strongly-relevant case still beats irrelevant
+                            #   statute. 1.0 = pure relevance; lower = stronger statute bias.
+  named_provision_fetch: false  # graph-fetch + prepend a named section/rule on the
+                               #   provision path. MEASURED NEGATIVE on this corpus
+                               #   (hit@k 0.889->0.833, recall unchanged 0.833): the
+                               #   provisions were already retrieved, so prepending their
+                               #   chapeau chunks just displaced the relevant sub-clauses.
+                               #   Kept dormant — may help a larger corpus with worse
+                               #   hybrid recall. Code: retrieval/core._merge_named_provisions.
   colbert: false            # ColBERT late-interaction rerank tier (bge-m3
                             #   multi-vector, computed on the fly). Default off
                             #   until eval-proven. No store change.
@@ -43,6 +57,17 @@ chunking:
   inject_parent_header: true
   keep_tables_whole: true
   semantic_fallback: true   # unstructured (no-anchor) bodies split on meaning shifts
+  case_markdown: true       # markdown docs (>=2 ATX headings, no statute anchors, e.g.
+                            #   case-law .md) split on headings + paragraph-pack instead
+                            #   of per-sentence semantic_split — deterministic, NO embed
+                            #   at chunk-time (semantic_split runs bge-m3 per sentence).
+  cases_summary_only: true  # reference (case-law) index slimming: index ONLY the headnote
+                            #   (catchline + holding summary) + cases_keep_headings. Drops
+                            #   FACTS/CASE REVIEW/CASES REFERRED/ORDER -> ~2-3 chunks/case
+                            #   (vs ~13) -> ~5x smaller index + faster CPU search. Full text
+                            #   still stored as parent for display. Re-ingest cases after on.
+  cases_keep_headings: []   # sections kept beyond the headnote when cases_summary_only;
+                            #   [] = headnote-only (~1 chunk/case, ~17k total, 13x smaller)
   # layout-aware parsing is automatic for PDFs (ingestion.layout): statutes still use
   # the legal regex path, circulars/instructions use detected font/bold headings.
   contextual_retrieval: false  # Anthropic contextual retrieval: 1-line LLM context
@@ -131,6 +156,9 @@ trace:
   api_enabled: false        # expose GET /trace/{query_id}; off in prod (404 when false)
 
 controller:
+  complexity_threshold: 2      # complexity-gate signals needed to escalate a query to
+                               #   the controller (multi-provision/conditional/relational/
+                               #   multi-intent/...). Lower = escalate more aggressively.
   enabled: false               # hierarchical Self-Ask controller for multi_hop:
                                #   bounded retrieve→reason→retrieve loop (replaces
                                #   single-shot decompose). DEFAULT OFF until a spike
@@ -141,3 +169,11 @@ controller:
   max_grounding_retries: 2     # max times a grounding-fail may bounce back to
                                #   retrieve before abstaining
 
+
+vectorstore:
+  store_parent_text: true     # persist each chunk's parent_text in the payload (enables
+                              #   small-to-big parent expansion at query time). parent_text
+                              #   is the single biggest payload cost — repeated on every
+                              #   sub-chunk of a section. Set false (or env STORE_PARENT_TEXT=0)
+                              #   for big, space-constrained corpora: shrinks a large local
+                              #   index ~3-5x; expand_to_parents() degrades gracefully.

@@ -19,7 +19,10 @@ try:
 except Exception:  # dotenv optional
     pass
 CONFIG_DIR = ROOT / "configs"
-DATA_DIR = ROOT / "data"
+# DATA_DIR holds run-local persistent writes (ingest manifest, definitions.json,
+# rates seed, failures). Override with GST_DATA_DIR to ingest a SEPARATE corpus
+# (e.g. case-law) without polluting the live statute data dir / definitions.
+DATA_DIR = Path(os.getenv("GST_DATA_DIR") or (ROOT / "data"))
 
 
 def _yaml(name: str) -> dict[str, Any]:
@@ -46,6 +49,10 @@ class Settings:
         # (no Docker) and vectors persist on disk across restarts until next ingest.
         self.qdrant_path = os.getenv("QDRANT_PATH", "")
         self.qdrant_collection = os.getenv("QDRANT_COLLECTION", "gst_chunks")
+        # Optional SECONDARY / reference index (e.g. case-law) queried alongside the
+        # primary at a lower weight. Unset = single-index behaviour (no change).
+        self.qdrant_path_ref = os.getenv("QDRANT_PATH_REF", "")
+        self.qdrant_collection_ref = os.getenv("QDRANT_COLLECTION_REF", self.qdrant_collection)
         self.pg_dsn = os.getenv("PG_DSN", "postgresql://gst:gst@localhost:5432/gst")
         self.neo4j_uri = os.getenv("NEO4J_URI", "bolt://localhost:7687")
         self.neo4j_user = os.getenv("NEO4J_USER", "neo4j")

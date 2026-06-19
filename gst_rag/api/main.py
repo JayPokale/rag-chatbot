@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from ..pipeline import answer_query, answer_query_stream
 from ..schema import Answer
-from ..vectorstore import get_store
+from ..vectorstore import get_ref_store, get_store
 
 # Run with ONE uvicorn worker when using embedded Qdrant (single-writer file store).
 # Extra workers each open the embedded store independently; losers fall back to an
@@ -259,10 +259,26 @@ def query_stream(body: QueryIn) -> StreamingResponse:
     )
 
 
+def _get_document(doc_id: str) -> dict:
+    """Reassemble a document from whichever index holds it. Citations can point at the
+    primary (statute) OR the secondary reference index (case-law) — the read-back
+    endpoints must consult both, else every case-law 'view section' 404s because the
+    doc lives only in QDRANT_PATH_REF, not the primary store."""
+    doc = get_store().get_document(doc_id)
+    if doc.get("sections"):
+        return doc
+    ref = get_ref_store()
+    if ref is not None:
+        rdoc = ref.get_document(doc_id)
+        if rdoc.get("sections"):
+            return rdoc
+    return doc  # genuinely absent -> empty doc (callers 404)
+
+
 @app.get("/document/{doc_id}")
 def document(doc_id: str) -> dict:
     """Full document as ordered sections (for in-app 'open document' / 'open section')."""
-    return get_store().get_document(doc_id)
+    return _get_document(doc_id)
 
 
 def _clean_heading(h: str | None, title: str | None) -> str | None:
@@ -306,7 +322,7 @@ def section(doc_id: str, chunk_id: str) -> dict:
     the LLM is offline/throttled). Lazy + cached — see llm/section_render."""
     from ..llm.section_render import render_section
 
-    doc = get_store().get_document(doc_id)
+    doc = _get_document(doc_id)
     secs = doc.get("sections") or []
     sec = next((s for s in secs if chunk_id in s.get("chunk_ids", [])), None)
     if sec is None:
@@ -368,7 +384,150 @@ def feedback(body: FeedbackIn) -> dict:
     return {"recorded": True}
 
 
+# --- simple login gate (fixed credentials, signed cookie) ----------------------
+# Protects the public deployment so randoms can't burn compute. Credentials + secret
+# come from env (APP_USERNAME / APP_PASSWORD / APP_SECRET). The gate is OFF when
+# APP_PASSWORD is unset (local dev unchanged); set it in the demo launch to enable.
+import hashlib
+import hmac as _hmac
+import os as _os
+
+from urllib.parse import parse_qs
+
+from fastapi import Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+_COOKIE = "gst_session"
+# expensive / data routes that must never be hit unauthenticated (API -> 401 JSON)
+_API_PREFIXES = ("/query", "/document", "/section", "/metrics", "/feedback", "/trace")
+# always reachable without login
+_OPEN_PATHS = {"/login", "/logout", "/health", "/favicon.ico"}
+
+
+def _auth_conf() -> tuple[str, str, str]:
+    return (
+        _os.getenv("APP_USERNAME", "admin"),
+        _os.getenv("APP_PASSWORD", ""),
+        _os.getenv("APP_SECRET", "gst-demo-change-this-secret"),
+    )
+
+
+def _auth_enabled() -> bool:
+    return bool(_auth_conf()[1])  # only when a password is configured
+
+
+def _expected_token() -> str:
+    user, pw, secret = _auth_conf()
+    return _hmac.new(secret.encode(), f"{user}:{pw}".encode(), hashlib.sha256).hexdigest()
+
+
+def _is_authed(request: Request) -> bool:
+    if not _auth_enabled():
+        return True
+    return _hmac.compare_digest(request.cookies.get(_COOKIE, ""), _expected_token())
+
+
+@app.middleware("http")
+async def _auth_gate(request: Request, call_next):
+    if _auth_enabled() and not _is_authed(request):
+        path = request.url.path
+        if path not in _OPEN_PATHS and not path.startswith("/assets"):
+            if path == "/" or not path.startswith(_API_PREFIXES):
+                # browser navigation -> show the login page
+                if request.method == "GET" and path == "/":
+                    return HTMLResponse(_LOGIN_HTML.replace("__ERR__", ""))
+                return RedirectResponse("/", status_code=303)
+            # programmatic API call -> plain 401
+            return JSONResponse({"detail": "login required"}, status_code=401)
+    return await call_next(request)
+
+
+_LOGIN_HTML = """<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>GST RAG — Login</title>
+<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;
+min-height:100vh;align-items:center;justify-content:center;margin:0}
+.card{background:#1e293b;padding:2rem;border-radius:12px;width:320px;box-shadow:0 10px 30px #0006}
+h1{font-size:1.2rem;margin:0 0 .25rem}p{color:#94a3b8;font-size:.85rem;margin:0 0 1.25rem}
+input{width:100%;padding:.6rem;margin:.35rem 0;border:1px solid #334155;border-radius:6px;
+background:#0f172a;color:#e2e8f0;box-sizing:border-box}
+button{width:100%;padding:.6rem;margin-top:.75rem;border:0;border-radius:6px;background:#3b82f6;
+color:#fff;font-weight:600;cursor:pointer}button:hover{background:#2563eb}
+.err{color:#f87171;font-size:.8rem;min-height:1rem}</style></head>
+<body><form class=card method=post action=/login>
+<h1>GST RAG</h1><p>Restricted access — please sign in.</p>
+<div class=err>__ERR__</div>
+<input name=username placeholder=Username autocomplete=username autofocus>
+<input name=password type=password placeholder=Password autocomplete=current-password>
+<button type=submit>Sign in</button></form></body></html>"""
+
+
+_APP_HTML = """<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>GST RAG</title>
+<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:1.5rem;
+max-width:820px;margin:auto}h1{font-size:1.3rem}.row{display:flex;gap:.5rem;margin:1rem 0}
+textarea{flex:1;padding:.6rem;border:1px solid #334155;border-radius:6px;background:#1e293b;
+color:#e2e8f0;min-height:60px}button{padding:.6rem 1.2rem;border:0;border-radius:6px;background:#3b82f6;
+color:#fff;font-weight:600;cursor:pointer}a{color:#94a3b8;font-size:.85rem}
+#out{white-space:pre-wrap;background:#1e293b;border-radius:8px;padding:1rem;margin-top:1rem;min-height:2rem}
+.meta{color:#94a3b8;font-size:.8rem;margin-bottom:.5rem}</style></head>
+<body><div style=display:flex;justify-content:space-between;align-items:center>
+<h1>GST RAG</h1><a href=/logout>Logout</a></div>
+<div class=row><textarea id=q placeholder="Ask a GST question..."></textarea></div>
+<button onclick=ask()>Ask</button>
+<div id=out></div>
+<script>
+async function ask(){const q=document.getElementById('q').value.trim();if(!q)return;
+const o=document.getElementById('out');o.textContent='Thinking...';
+try{const r=await fetch('/query',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({query:q,history:[]})});
+if(r.status===401){location.href='/';return;}
+const d=await r.json();
+const c=(d.citations||[]).map(x=>x.marker+' '+(x.label||x.doc_type||'')).join('\\n');
+o.innerHTML='<div class=meta>route: '+d.route+' · confidence: '+(d.confidence??'-')+
+' · abstained: '+d.abstained+'</div>'+
+(d.text||'').replace(/</g,'&lt;')+(c?'\\n\\n— citations —\\n'+c:'');}
+catch(e){o.textContent='Error: '+e}}
+</script></body></html>"""
+
+
+@app.post("/login")
+async def login(request: Request) -> Response:
+    # parse application/x-www-form-urlencoded manually (avoids the python-multipart dep)
+    form = parse_qs((await request.body()).decode())
+    username = (form.get("username") or [""])[0]
+    password = (form.get("password") or [""])[0]
+    user, pw, _ = _auth_conf()
+    if _hmac.compare_digest(username, user) and pw and _hmac.compare_digest(password, pw):
+        resp = RedirectResponse("/", status_code=303)
+        # session cookie (no max_age) -> cleared when the browser closes, so opening
+        # the site fresh always shows the login page.
+        resp.set_cookie(_COOKIE, _expected_token(), httponly=True, samesite="lax")
+        return resp
+    return HTMLResponse(_LOGIN_HTML.replace("__ERR__", "Invalid username or password"),
+                        status_code=401)
+
+
+@app.get("/logout")
+def logout() -> Response:
+    resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie(_COOKIE)
+    return resp
+
+
+@app.get("/app", response_class=HTMLResponse)
+def app_ui() -> str:
+    """Minimal query UI (served behind the login gate)."""
+    return _APP_HTML
+
+
 # --- static frontend (mounted last so API routes win) ---
+if not _FRONTEND_DIST.is_dir():
+    # No built React app shipped -> serve the minimal login/query UI at "/".
+    @app.get("/", response_class=HTMLResponse)
+    def _root() -> str:
+        return _APP_HTML        # auth middleware shows _LOGIN_HTML first if not signed in
+
+
 if _FRONTEND_DIST.is_dir():
     app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
 

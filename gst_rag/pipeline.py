@@ -146,17 +146,22 @@ def _retrieve_for_route(qa, r: Route):
         doc_types=(["faq", "circular", "act", "rule"] if r == Route.procedural else None),
     )
 
+    # Complexity gate (adaptive compute): escalate to the hierarchical controller ONLY
+    # for genuinely complex queries (multi-provision / conditional / cross-reference /
+    # multi-intent), and only when it is enabled. Simple queries — even if routed
+    # multi_hop — take the cheaper deterministic path. The controller degrades to deep
+    # retrieval internally without a live LLM, so this is always safe.
+    from .query.complexity import is_complex
+    from .query.controller import controller_retrieve, enabled as _ctrl_on
+    if _ctrl_on() and is_complex(qa):
+        return controller_retrieve(qa, flt), "multi_hop"
+
     if r == Route.multi_hop:
-        # Hierarchical Self-Ask controller when enabled (bounded retrieve→reason→
-        # retrieve); else the deterministic single-shot deep retrieval. The controller
-        # degrades to deep retrieval internally when no live LLM, so this is safe.
-        from .query.controller import controller_retrieve, enabled as _ctrl_on
-        if _ctrl_on():
-            return controller_retrieve(qa, flt), "multi_hop"
         return retrieve(qa.normalized, flt, deep=True, qa=qa), "multi_hop"
 
-    # provision / procedural -> standard single-pass hybrid
-    return retrieve(qa.normalized, flt, deep=False), r.value
+    # provision / procedural -> standard single-pass hybrid (qa enables named-provision
+    # guaranteed fetch so a section-named question can't miss its own provision)
+    return retrieve(qa.normalized, flt, deep=False, qa=qa), r.value
 
 
 def _append_definitions(hits: list, qa) -> list:
@@ -293,7 +298,9 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
 
     _ts = t0()
     r = route(qa)
-    trace(query_id, "route", ms=round((t0() - _ts) * 1000, 1), route=r.value)
+    from .query.complexity import tier as _tier
+    trace(query_id, "route", ms=round((t0() - _ts) * 1000, 1), route=r.value,
+          complexity=_tier(qa))
 
     # --- chitchat: greeting / thanks / meta — reply directly, no retrieval ---
     if r == Route.chitchat:

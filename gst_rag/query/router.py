@@ -21,18 +21,28 @@ class Route(str, Enum):
     chitchat = "chitchat"    # greeting / thanks / meta -> direct reply, no retrieval
 
 
+# FIX C: dropped bare "percentage|percent|%" (hit "pre-deposit percentage" etc.).
+# "interest rate" is excluded in route() — it's a §50 provision, not an item rate.
 _RATE_HINTS = re.compile(
-    r"\b(rates?|how much|percentage|percent|%|gst on|tax on|hsn|sac|slabs?)\b", re.I
+    r"\b(rates?|how much|gst on|tax on|hsn|sac|slabs?)\b", re.I
 )
+# FIX B: require genuine procedural intent. Dropped bare nouns "register|registration|
+# return|file" (they hijacked interpretation questions like "who must register under
+# §24"). Kept how-to / procedure / due-date / form-GSTR signals.
 _PROC_HINTS = re.compile(
-    r"\b(how to|file|return|due date|deadline|register|registration|procedure|form\s*gstr)\b",
+    r"\b(how\s+to|how\s+do\s+(?:i|you)|procedure|process\s+for|due\s+date|deadline|"
+    r"last\s+date|form\s*gstr|gstr[-\s]?\d)\b",
     re.I,
 )
-# Relational cues: a query that asks how provisions connect needs the cross-ref graph
-# even when it names only one provision explicitly ("how does §16 relate to ITC?").
+_INTEREST_RATE = re.compile(r"\binterest\s+rate\b", re.I)
+# Cross-reference cues: a query that asks how provisions CONNECT needs the graph even
+# when it names one provision ("how does §16 relate to ITC?"). Tightened: dropped
+# "difference between" / "compared to" — those are usually single-section definitional
+# ("difference between composite and mixed supply" is §8 alone), and concept-count now
+# handles genuine two-topic comparisons.
 _REL_CUE = re.compile(
     r"\b(relate[sd]?|relationship|read with|along with|together with|interaction|"
-    r"interplay|interact[s]?|versus|vs\.?|difference between|compared? (?:to|with))\b",
+    r"interplay|interact[s]?|versus|vs\.?)\b",
     re.I,
 )
 
@@ -52,9 +62,11 @@ def _distinct_provisions(qa: QueryAnalysis) -> set[str]:
 
 
 def is_multi_hop(qa: QueryAnalysis) -> bool:
-    """Cross-provision when: the understanding heuristic already flagged it, OR the
-    query names >=2 distinct provisions, OR it carries a relational cue. These are the
-    questions the 565-provision graph exists to answer."""
+    """Cross-provision when: the understanding heuristic flagged it, OR the query names
+    >=2 distinct provisions, OR it carries an explicit cross-reference cue. (A pure
+    concept-co-occurrence count was tried and reverted — single-provision questions
+    naturally mention two concepts, e.g. "late fee for a return" = penalty+return, so
+    it traded one error set for another. A real fix needs LLM-grade intent, not regex.)"""
     return bool(qa.multi_hop or len(_distinct_provisions(qa)) >= 2 or _REL_CUE.search(qa.raw))
 
 
@@ -70,11 +82,19 @@ def route(qa: QueryAnalysis) -> Route:
     if looks_computational(qa):
         return Route.computation
     q = qa.raw.lower()
-    # rate/HSN: explicit HSN code or rate language and no deep interpretation cue
-    if qa.hsn_codes or (_RATE_HINTS.search(q) and "treatment" not in q):
+    # FIX A: a query naming a specific section/rule is asking to INTERPRET that
+    # provision — it must not be hijacked by a rate/procedural keyword. (Verified:
+    # all correct rate+procedural golden items name no section.) An HSN code still
+    # forces the rate lookup; 2+ provisions / cross-ref still route multi_hop below.
+    named = bool(qa.sections or qa.rules)
+    # rate/HSN: explicit HSN, or rate language (not "interest rate", not a named
+    # provision, no "treatment" interpretation cue).
+    rate_word = (_RATE_HINTS.search(q) and "treatment" not in q
+                 and not _INTEREST_RATE.search(q))
+    if qa.hsn_codes or (rate_word and not named):
         return Route.rate
     if is_multi_hop(qa):
         return Route.multi_hop
-    if _PROC_HINTS.search(q):
+    if _PROC_HINTS.search(q) and not named:
         return Route.procedural
     return Route.provision

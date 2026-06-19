@@ -97,7 +97,7 @@ def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) ->
     with _PREDICT_LOCK:
         scores = model.predict(pairs)
     rescored = [
-        RetrievalHit(chunk=h.chunk, score=float(sc), source="rerank")
+        RetrievalHit(chunk=h.chunk, score=float(sc), source="rerank", origin=h.origin)
         for h, sc in zip(pool, scores)
     ]
     # Section/rule-aware boost: if the query cites a section, lift chunks whose
@@ -175,7 +175,7 @@ def rerank_batched(
         for (start, end, pool), (q, _) in zip(offsets, sub_queries):
             scores = all_scores[start:end]
             rescored = [
-                RetrievalHit(chunk=h.chunk, score=float(sc), source="rerank")
+                RetrievalHit(chunk=h.chunk, score=float(sc), source="rerank", origin=h.origin)
                 for h, sc in zip(pool, scores)
             ]
             secs, rules = _query_refs(q)

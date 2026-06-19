@@ -12,13 +12,16 @@ from typing import Optional
 
 from ..logging_utils import get_logger
 from ..schema import Answer
-from .engine import interest_section_50, late_fee_section_47
+from .engine import gst_on_amount, interest_section_50, late_fee_section_47
 
 log = get_logger("compute")
 
 _INTEREST = re.compile(r"\binterest\b", re.I)
 _LATEFEE = re.compile(r"\blate[\s-]?fee\b", re.I)
 _NIL = re.compile(r"\bnil\b", re.I)
+_GST_WORD = re.compile(r"\b(gst|tax)\b", re.I)
+_RATE_PCT = re.compile(r"([0-9]{1,3}(?:\.[0-9]+)?)\s*%")
+_INTERSTATE = re.compile(r"\b(igst|inter[\s-]?state)\b", re.I)
 
 # A money amount: optional ₹/Rs/INR, digits with Indian commas, optional unit multiplier.
 _MONEY = re.compile(
@@ -54,10 +57,39 @@ def _extract_amount(q: str) -> Optional[float]:
     return None
 
 
+def _amount_excluding_rate(q: str) -> Optional[float]:
+    """First money amount that is NOT the rate token ('18%') and NOT the '<n> days' token."""
+    days_span = None
+    dm = _DAYS.search(q)
+    if dm:
+        days_span = dm.span(1)
+    for m in _MONEY.finditer(q):
+        # skip a number that is immediately followed by '%' — that's the rate, not the amount.
+        if "%" in q[m.end():m.end() + 2]:
+            continue
+        if days_span and m.span(1) == days_span:
+            continue
+        val = _to_float(m.group(1), m.group(2))
+        if val > 0:
+            return val
+    return None
+
+
+def _looks_gst_on_amount(q: str) -> bool:
+    """"GST/tax on <amount> at <rate>%": pure arithmetic with the rate supplied."""
+    if _INTEREST.search(q) or _LATEFEE.search(q):
+        return False
+    return bool(_GST_WORD.search(q) and _RATE_PCT.search(q)
+                and _amount_excluding_rate(q) is not None)
+
+
 def looks_computational(qa) -> bool:
-    """A numeric calc request: an interest/late-fee ask that carries a day count."""
+    """A numeric calc request: interest/late-fee with a day count, OR an explicit
+    'GST on <amount> at <rate>%' (rate supplied, so it's deterministic arithmetic)."""
     q = qa.raw
-    return bool((_INTEREST.search(q) or _LATEFEE.search(q)) and _DAYS.search(q))
+    if (_INTEREST.search(q) or _LATEFEE.search(q)) and _DAYS.search(q):
+        return True
+    return _looks_gst_on_amount(q)
 
 
 def answer_computation(qa) -> Optional[Answer]:
@@ -65,6 +97,25 @@ def answer_computation(qa) -> Optional[Answer]:
     (caller then falls back to retrieval). Never raises."""
     q = qa.raw
     try:
+        # explicit "GST on <amount> at <rate>%" — no day count, handle before the days gate.
+        if _looks_gst_on_amount(q):
+            amount = _amount_excluding_rate(q)
+            rm = _RATE_PCT.search(q)
+            if amount is None or rm is None:
+                return None
+            rate = float(rm.group(1))
+            res = gst_on_amount(amount, rate, intra_state=not _INTERSTATE.search(q))
+            text = (
+                f"{res.amount:,.2f} (computed).\n\n"
+                f"{res.formula}\n\n"
+                f"Basis: {res.citation}."
+            )
+            return Answer(
+                query=qa.raw, route="computation", text=text,
+                confidence=0.9, abstained=False,
+                as_of=str(qa.as_of) if getattr(qa, "as_of", None) else None,
+            )
+
         days = _extract_days(q)
         if days is None:
             return None

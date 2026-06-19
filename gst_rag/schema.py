@@ -113,6 +113,7 @@ class RetrievalHit(BaseModel):
     chunk: Chunk
     score: float
     source: str = "dense"                        # dense | sparse | graph | rate_sql
+    origin: str = "primary"                      # primary (statute) | reference (case-law)
 
 
 class Answer(BaseModel):
