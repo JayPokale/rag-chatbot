@@ -25,10 +25,13 @@ GST isn't one retrieval problem — it's three. The pipeline **routes each query
 | 🧮 **Computation** | Deterministic engine — interest · late fee · ITC reversal · GST-on-amount |
 | 💬 **Chitchat / meta** | Direct reply (no retrieval) — greetings, "who are you", thanks |
 
-On top of routing: **bitemporal law** (what was valid *then* vs *now*), **small-to-big** retrieval,
-**weighted RRF fusion**, **cross-encoder rerank**, a **CRAG corrective-retrieval loop** (grade → rewrite → re-retrieve),
-a **local NLI faithfulness verifier** (DeBERTa-v3, zero API cost), **§2 definition linking**,
-**confidence-gated abstention**, **debate escalation** for ambiguous/high-value queries, and a **feedback → fine-tune** loop.
+On top of routing: a **security gate** (prompt-injection scan + PII redaction, on input *and* output),
+**bitemporal law** (what was valid *then* vs *now*), **dual-index retrieval** (statute primary +
+case-law reference), **HyDE** query expansion, **weighted RRF fusion**, **cross-encoder rerank**,
+**small-to-big** expansion, a **CRAG corrective-retrieval loop** (grade → rewrite → re-retrieve),
+**§2 definition linking**, a **local NLI faithfulness verifier** (DeBERTa-v3, zero API cost) with
+**LLM-verifier + debate escalation** for ambiguous/high-value queries, a **POL gate** (policy +
+bitemporal freshness + citation coverage), **confidence-gated abstention**, and **👍/👎 feedback capture**.
 
 Knowledge lives in the vector / graph / SQL stores — **not in the model weights** — so a new
 notification goes live on the next query with zero retraining.
@@ -58,180 +61,85 @@ notification goes live on the next query with zero retraining.
 
 ```mermaid
 flowchart TD
-    Q(["User query + history"]) --> MT["🔗 Multi-turn condense<br/>resolve follow-up → standalone"]
-    MT --> SEC["🛡️ Security gate<br/>prompt-injection scan"]
-    SEC --> U["🧠 Understanding<br/>normalize · classify · entities<br/>acronym/Hinglish expand · as-of date"]
+    Q(["User query + history"]) --> SEC["🛡️ Security gate<br/>prompt-injection scan + PII redact"]
+    SEC --> MT["🔗 Multi-turn condense<br/>follow-up → standalone (no-op if no history)"]
+    MT --> U["🧠 Understanding<br/>normalize · acronym/Hinglish expand<br/>classify · sections/rules · as-of date"]
+    U --> R{"🧭 Router (+ complexity tier)"}
 
-    U --> AMBIG{"❓ Ambiguity check"}
+    R -->|chitchat / meta| CHAT["💬 Direct reply · no retrieval"] --> ANS
+    R -->|vague topic| CLR["🙋 Clarify<br/>one question + quick-reply chips"] --> ANS
+    R -->|repeat query| C[("⚡ Semantic cache<br/>cosine + route/section/as-of match")] --> ANS
+    R -->|rate / HSN| SQL["🔢 Text-to-SQL<br/>bitemporal rate table"] --> GATE
+    R -->|computation| COMP["🧮 Deterministic engine<br/>interest §50 · late fee §47<br/>ITC reversal R42 · GST-on-amount"] --> GATE
 
-    AMBIG -->|fork detected| CLR["🙋 Clarify route<br/>ask ONE question<br/>quick-reply chips"]
-    CLR -.answer.-> U
+    R -->|multi-hop / cross-ref| DEEP["🔗 Deep retrieve<br/>decompose → per-sub rerank<br/>named-provision fetch · 2-hop graph"]
+    R -->|provision / procedural| STD["📖 Definition inject §2<br/>standard single-pass"]
+    DEEP --> CORE
+    STD --> CORE
 
-    AMBIG -->|clear| R{"🧭 Router<br/>provision · rate · multi-hop<br/>procedural · computation · cached · chitchat"}
+    subgraph CORE["🔎 Shared retrieval core — retrieval/core.py"]
+        direction TB
+        HYDE["🔮 HyDE augment"] --> HYB["Hybrid dense+sparse · weighted RRF<br/>DUAL INDEX: statute primary + case-law ref"]
+        HYB --> RR["🎯 Cross-encoder rerank<br/>section · authority · recency boost"]
+        RR --> REFP["⚖️ Reference-preference<br/>soft statute-first (sort key only)"]
+        REFP --> S2B["🔭 Small-to-big → parent section"]
+        S2B --> DIV["🎲 Diversify · per-provision cap"]
+    end
 
-    R -->|repeat query| C[("⚡ Semantic cache<br/>Redis · cosine + meta-match<br/>route/sections/as-of")]
-    C --> ANS
-
-    R -->|chitchat / meta| CHAT["💬 Chitchat<br/>direct reply · no retrieval<br/>greetings · who are you · thanks"]
-    CHAT --> ANS
-
-    R -->|rate / HSN| SQL["🔢 Text-to-SQL<br/>bitemporal Postgres<br/>auto-extracted rate tables"]
-
-    R -->|computation| COMP["🧮 Computation engine<br/>interest · late fee · ITC reversal<br/>GST-on-amount · pure functions"]
-
-    R -->|provision / procedural| DEFN["📖 Definition inject<br/>§2 term lookup → append<br/>definition chunks to context"]
-    DEFN --> HYDE["🔮 HyDE<br/>hypothetical statutory passage<br/>disk-cached · 70B · throttle-safe"]
-    HYDE --> HR["🔎 Hybrid retrieve<br/>weighted RRF<br/>dense + sparse · bge-m3<br/>bitemporal as-of filter"]
-
-    R -->|multi-hop / cross-ref| DECOMP["✂️ Decompose<br/>per-provision sub-queries<br/>deterministic + LLM planner"]
-    DECOMP --> HYDE
-    DECOMP --> GR["🔗 Graph traversal<br/>named-provision direct fetch<br/>2-hop neighbor expand<br/>per-provision diversity cap"]
-    GR --> HR
-
-    HR --> CRAG{"🔄 CRAG grader<br/>rerank score · provision coverage<br/>term overlap"}
-
-    CRAG -->|strong| RR
-    CRAG -->|weak — retry| REWRITE["✏️ Query rewrite<br/>decompose differently<br/>filter relax · multi-HyDE"]
-    REWRITE --> HR
-    CRAG -->|still weak after 2 iters| GATE
-
-    HR --> RR["🎯 Cross-encoder rerank<br/>bge-reranker-v2-m3<br/>section-aware boost<br/>authority + recency boost"]
-
-    RR --> S2B["🔭 Small-to-big<br/>expand hit → parent section"]
-    S2B --> RAPTOR["🌲 RAPTOR summary layer<br/>global-intent queries<br/>chapter/section summaries"]
-    RAPTOR --> MMR["🎲 MMR diversity<br/>per-provision cap<br/>all routes"]
-
-    MMR --> GATE
-    SQL --> GATE
-    COMP --> GATE
+    CORE --> CRAG{"🔄 CRAG grader<br/>rerank · coverage · term overlap"}
+    CRAG -->|weak — ≤2 corrective iters| REWRITE["✏️ Rewrite · relax doc-types · HyDE variant"] --> HYB
+    CRAG -->|strong| GATE
 
     GATE{"🚦 Confidence gate"}
+    GATE -->|weak / no hits| AB["🛑 Abstain → human handoff"]
+    GATE -->|ok| GEN["✍️ Generate<br/>grounded Llama-3.3-70B + citations"]
 
-    GATE -->|weak| AB["🛑 Abstain → human handoff<br/>route to CA professional"]
-    GATE -->|ok| NLI["🔬 NLI verifier<br/>DeBERTa-v3 always-on<br/>local · zero API cost<br/>claim-level entailment"]
-
-    NLI -->|high confidence| GEN
-    NLI -->|low confidence| LLMVER["✅ LLM verifier<br/>grounding · temporal<br/>citation resolve · span locate"]
-
-    LLMVER -->|fail / ambiguous| DEB["⚔️ Heterogeneous debate<br/>Llama defender<br/>Qwen opponent · Llama judge"]
-    DEB --> LLMVER
-    LLMVER -->|pass| GEN
-
-    GEN["✍️ Generate<br/>grounded Llama-3.3-70B<br/>structured + span citations<br/>conflict presenter<br/>point-in-time provenance"]
-
-    GEN --> CITE["📎 Citation resolver<br/>span-level highlights<br/>clause breadcrumbs<br/>conflict / amendment flags"]
-
-    CITE --> ANS["📜 Answer + citations<br/>confidence + route badge<br/>amendment provenance<br/>disclaimer + audit JSONL trace"]
-
-    ANS --> FB["🔁 Feedback loop<br/>👍👎 persist server-side<br/>hard-neg mining → bge-m3 fine-tune<br/>RAGAS gate before swap"]
-
-    FB -.improves retrieval.-> HR
-    FB -.improves chunking.-> HR
+    GEN --> INS{"sources don't<br/>cover question?"}
+    INS -->|yes| AB
+    INS -->|no| VFY["🔬 Verify<br/>high-conf → local NLI (DeBERTa-v3)<br/>else LLM grounding verifier"]
+    VFY -->|fail / ambiguous / high-value| DEB["⚔️ Debate<br/>Llama defender · Qwen opponent · Llama judge"] --> VFY
+    VFY -->|ok| CITE["📎 Citation resolver"]
+    CITE --> POL{"📅 POL gate<br/>policy · bitemporal freshness · citation coverage"}
+    POL -->|stale / not-in-force → block| AB
+    POL -->|ok / warn-note| OUT["🧹 Output scan · redact leaked PII"]
+    OUT --> ANS["📜 Answer + citations<br/>confidence + route badge + as-of<br/>disclaimer + audit JSONL"]
+    AB --> ANS
+    ANS --> FB["🔁 Feedback 👍/👎 · persisted server-side"]
 ```
+
+> **Default path shown.** Off-by-default tiers (ColBERT late-interaction, rerank calibration,
+> true MMR, the hierarchical controller, contextual-retrieval, named-provision fetch on the
+> standard path) are eval-gated — see the **Retrieval tuning** section below.
 
 <details>
 <summary><b>Text version</b></summary>
 
 ```
-QUERY → MULTI-TURN CONDENSE → SECURITY GATE
-      → UNDERSTANDING (normalize · acronym expand · classify · entities · as-of date)
-      → ROUTER ─┬─ provision → DEFINITION INJECT → HyDE → HYBRID RETRIEVE
-                │                    → CRAG grade ─┬─ strong → RERANK → small-to-big
-                │                                  └─ weak  → REWRITE → re-retrieve
-                ├─ rate/HSN  → TEXT-TO-SQL (bitemporal Postgres)
-                ├─ multi-hop → DECOMPOSE → GRAPH TRAVERSAL + HYBRID RETRIEVE
-                ├─ cached    → SEMANTIC CACHE (cosine + meta-match)
-                └─ chitchat → DIRECT REPLY (no retrieval — greetings / meta)
-      → CONFIDENCE GATE (weak → ABSTAIN / human handoff)
-      → NLI VERIFIER (DeBERTa-v3, claim-level entailment, local)
-      → LLM VERIFIER → [DEBATE escalation]
-      → GENERATE (grounded Llama-3.3-70B, structured + citations)
-      → CITATION RESOLVER → ANSWER + citations + confidence + audit JSONL
-      → FEEDBACK LOOP → hard-neg mining → embed fine-tune → RAGAS gate
+QUERY → SECURITY GATE (injection scan + PII redact) → MULTI-TURN CONDENSE
+      → UNDERSTANDING (normalize · acronym/Hinglish expand · classify · sections/rules · as-of)
+      → ROUTER (+complexity tier) ─┬─ chitchat   → DIRECT REPLY (no retrieval)
+                ├─ vague topic → CLARIFY (one question + chips)
+                ├─ cached      → SEMANTIC CACHE (cosine + route/section/as-of match)
+                ├─ rate/HSN    → TEXT-TO-SQL (bitemporal) ─────────────┐
+                ├─ computation → DETERMINISTIC ENGINE (§50/§47/R42/GST-on-amt) ─┤
+                ├─ provision/procedural → DEFINITION INJECT → ┐         │
+                └─ multi-hop  → DECOMPOSE + 2-HOP GRAPH ──────┤         │
+                  RETRIEVAL CORE: HyDE → HYBRID (dual-index   │         │
+                    statute + case-law, weighted RRF) → RERANK│         │
+                    → REFERENCE-PREFERENCE (soft statute-first)         │
+                    → SMALL-TO-BIG → DIVERSIFY                │         │
+                  → CRAG grade ─┬─ strong ────────────────────┤         │
+                                └─ weak → REWRITE/relax/HyDE (≤2) → re-retrieve
+      → CONFIDENCE GATE (weak / no hits → ABSTAIN / human handoff) ◄────┘
+      → GENERATE (grounded Llama-3.3-70B + citations)
+      → INSUFFICIENT-CONTEXT CHECK (sources don't cover → scoped abstain)
+      → VERIFY (high-conf → local NLI DeBERTa-v3 · else LLM verifier) → [DEBATE escalation]
+      → CITATION RESOLVER → POL GATE (policy · bitemporal freshness · citation coverage)
+      → OUTPUT SCAN (redact leaked PII) → ANSWER + citations + confidence + route badge + audit JSONL
+      → FEEDBACK 👍/👎 (persisted)
 ```
 
 </details>
-
----
-
-## 🎯 Target architecture (v2)
-
-The converged design the pipeline is being refactored toward (`future_scope.txt` §I). It
-collapses the per-route retrieval stacks into **one budget-scaled shared core**, replaces
-single-shot decompose with a **bounded hierarchical controller** (retrieve → reason → retrieve,
-halting on a `QueryBudget`), and adds a **POL freshness/policy gate** for bitemporal correctness.
-
-**Shipped:** shared retrieval core (`retrieve(query, flt, budget, *, deep)`) · hierarchical
-Self-Ask controller (bounded by `QueryBudget`) · ColBERT late-interaction tier · reranker
-calibration · **security gate (injection scan + PII redaction, input *and* output)** ·
-**deterministic computation engine (interest §50 · late fee §47 · ITC reversal Rule 42 · GST-on-amount)** ·
-**dual-index retrieval (statute primary + case-law reference, soft statute-first)** ·
-**POL gate (policy + bitemporal freshness + citation coverage + amendment provenance)** ·
-**ambiguity→clarify (quick-reply chips)** · **amendment graph (supersede edges from notif
-text, no reingest)** · **observability/SLO (`GET /metrics`)** · model-health gate + eval
-preflight. The controller, ColBERT, and calibration ship **dormant (default-off)** — flip on
-after a spike/eval proves each wins; everything else is **active by default** (deterministic, safe).
-**Roadmap:** RAPTOR summary-first · true MMR · multi-HyDE · layout/table-aware parsing ·
-feedback→retrain loop · validate+enable the dormant controller/ColBERT/calibration.
-
-```mermaid
-flowchart TD
-    Q([User query + history]) --> MT[Multi-turn condense]
-    MT --> SEC[Security gate: input injection scan + PII redaction]
-    SEC --> U[Understand: normalize, classify, entities, expand, as-of]
-
-    U --> A{Ambiguity?}
-    A -->|yes| CLR[Ask one clarifying question] --> MT
-    A -->|no| R{Router + complexity + intent}
-
-    R -->|chitchat| CHAT[Direct reply] --> POST
-    R -->|repeat| C[Semantic cache hit] --> POL
-    R -->|rate / HSN| SQL[Structured rate lookup] --> POL
-    R -->|computation| COMP[Deterministic computation engine] --> POL
-    R -->|global intent| RAP[RAPTOR summary-first retrieve] --> READ
-    R -->|simple / procedural| FAST[Fast single-pass]
-    R -->|multi-hop / cross-ref| CTRL[Hierarchical controller]
-
-    subgraph CORE[Shared retrieval core - budget-scaled]
-        DEFN[Definition inject] --> HYDE[Multi-HyDE expand]
-        HYDE --> HYB[Hybrid retrieve: dense + sparse]
-        HYB --> COL[ColBERT late-interaction rerank]
-        COL --> GEX[Graph + RAPTOR expand]
-        GEX --> RR[Cross-encoder rerank + MMR]
-        RR --> READ[Read evidence + note gaps]
-    end
-
-    FAST --> DEFN
-    CTRL --> SUB[Pick next sub-question, step++]
-    SUB --> DEFN
-
-    READ --> EVID[(Evidence memory)]
-    EVID --> NEED{Enough grounded evidence?}
-    NEED -->|yes| SYN[Synthesize grounded answer]
-    NEED -->|ambiguous fork| CLR
-    NEED -->|no| BUD{Steps / budget left?}
-    BUD -->|yes| CTRL
-    BUD -->|no| PART{Usable evidence?}
-    PART -->|yes| SYN
-    PART -->|no| AB[Abstain / human handoff]
-
-    SYN --> VFY{Confidence + NLI verify + debate}
-    VFY -->|weak| AB
-    VFY -->|grounding fail, retries left| CTRL
-    VFY -->|grounding fail, no retries| AB
-    VFY -->|ok| POL[Policy + freshness + citation coverage]
-
-    POL -->|stale / policy fail| AB
-    POL -->|ok| CITE[Citation resolver + amendment provenance + output scan]
-    CITE --> POST[Answer + citations + confidence + route badge]
-    AB --> POST
-
-    POST --> OBS[Observability + audit log + latency/SLO metrics]
-    OBS --> FB[Feedback: hard-neg mining + retrain + eval gate]
-    FB -.improve retrieval.-> HYB
-    FB -.improve rerank.-> RR
-    FB -.improve controller.-> CTRL
-```
 
 ---
 
@@ -622,12 +530,12 @@ disabled or when the real model is absent.
 | `chunking.contextual_retrieval` | Anthropic method: a 1-line LLM context prepended to each chunk **before embedding** (big recall win on bare clauses) | 1 small-LLM call/chunk at **ingest** (disk-cached); re-ingest to apply |
 | `retrieval.colbert` | **ColBERT late-interaction** rerank tier — re-orders the fusion pool by token-level MaxSim using bge-m3's multi-vectors (already computed in the same forward pass, otherwise discarded), computed **on the fly** for the top candidates (no store change) | per-query compute on `colbert_candidates` (default 20) |
 | `verifier.calibrate_rerank` | Maps raw cross-encoder logits to a calibrated `[0,1]` via logistic squashing (`calibrate_temp` / `calibrate_bias`) so the confidence-gate threshold means the same thing across queries; order-preserving | none (pure math) |
-| `controller.max_steps` / `max_grounding_retries` | Per-query compute budget that **bounds** the (future) hierarchical controller's sub-question + grounding-retry loops so they halt → abstain instead of looping | none until the controller lands |
+| `controller.enabled` · `controller.max_steps` / `max_grounding_retries` | Hierarchical Self-Ask controller (retrieve → reason → retrieve) — escalated to **only** for complexity-gated queries when `controller.enabled`. The budget **bounds** its sub-question + grounding-retry loops so they halt → abstain instead of looping. Ships **dormant**; degrades to deep retrieval without a live LLM | per-query LLM calls when on; none when off |
 
 > ColBERT + calibration leave ranking **identical** when their flags are off — they ship dormant
 > until an eval delta justifies enabling them.
 
-**Where the new stages sit** (Wave 1 additions marked 🆕):
+**Where the optional tiers sit** (default-off, marked 🆕):
 
 ```mermaid
 flowchart TD
@@ -645,7 +553,7 @@ flowchart TD
     GATE -->|weak| AB["🛑 Abstain → human handoff"]
     GATE -->|ok| GEN["✍️ Generate + cite"]
 
-    BUD["🆕 QueryBudget<br/>max_steps · max_grounding_retries"] -.bounds future controller.-> HR
+    BUD["QueryBudget<br/>max_steps · max_grounding_retries"] -.bounds the controller (default-off).-> HR
 
     classDef new fill:#fde68a,stroke:#b45309,color:#000;
     class CB,CAL,BUD new;
