@@ -43,3 +43,29 @@ def test_uncalibrated_rrf_no_winner_abstains():
 
 def test_empty_hits_zero():
     assert score_confidence([]) == 0.0
+
+
+# --- origin-aware abstain gate: case-law (reference index) gets a lower floor ---
+
+def _ohit(score: float, origin: str) -> RetrievalHit:
+    meta = DocMeta(doc_id="d", document_type=DocType.act, title="t")
+    chunk = Chunk(chunk_id="c", doc_id="d", text="x", meta=meta)
+    return RetrievalHit(chunk=chunk, score=score, source="rerank", origin=origin)
+
+
+def test_reference_dominated_decided_by_top_hit():
+    from gst_rag.llm.confidence import reference_dominated
+    assert reference_dominated([_ohit(0.5, "reference")]) is True
+    assert reference_dominated([_ohit(0.5, "primary")]) is False
+    assert reference_dominated([]) is False
+
+
+def test_statute_gate_strict_caselaw_gate_relaxed():
+    from gst_rag.llm.confidence import should_abstain
+    # 0.32 confidence: statute abstains (< 0.45), case-law passes (>= 0.30 floor)
+    assert should_abstain(0.32, reference_dominated=False) is True
+    assert should_abstain(0.32, reference_dominated=True) is False
+    # genuinely weak (0.16) still abstains even for case-law (< 0.30)
+    assert should_abstain(0.16, reference_dominated=True) is True
+    # a strong score passes regardless
+    assert should_abstain(0.50, reference_dominated=False) is False

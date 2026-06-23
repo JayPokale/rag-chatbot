@@ -5,9 +5,20 @@ from __future__ import annotations
 import os
 import re
 
+from ..config import get_settings
 from ..schema import Citation, RetrievalHit
 
 _MARKER = re.compile(r"\[(\d+)\]")
+_WORD = re.compile(r"[a-z]{4,}")
+
+
+def _shared_terms(answer_text: str, chunk_text: str) -> int:
+    """Count of distinct content words (>=4 letters) the answer and the cited chunk share.
+    A grounded citation's chunk is paraphrased in the answer and shares several terms; a
+    wrongly-cited chunk shares almost none. Cheap, language-agnostic faithfulness signal."""
+    aw = set(_WORD.findall(answer_text.lower()))
+    cw = set(_WORD.findall((chunk_text or "").lower()))
+    return len(aw & cw)
 
 
 # Scanned/letterhead PDFs leave mojibake in the parsed title + section path. These
@@ -150,41 +161,47 @@ def _disambiguate(cites: list[Citation]) -> list[Citation]:
     return cites
 
 
+def _make_cite(marker: str, ch) -> Citation:
+    m = ch.meta
+    return Citation(
+        marker=marker,
+        label=_cite_label(ch),
+        doc_type=m.document_type.value,
+        section_number=_section_from_path(ch.parent_section_path, m.section_number),
+        notification_number=m.notification_number,
+        effective_date=str(m.effective_date) if m.effective_date else None,
+        source_url=m.source_url,
+        doc_id=ch.doc_id,
+        chunk_id=ch.chunk_id,
+        section_path=ch.parent_section_path,
+    )
+
+
 def resolve_citations(answer_text: str, hits: list[RetrievalHit]) -> list[Citation]:
+    s = get_settings()
+    prune = bool(s.p("generation", "prune_citations", default=False))
+    min_shared = int(s.p("generation", "citation_min_shared", default=3))
+
     used = sorted({int(m) for m in _MARKER.findall(answer_text)})
-    cites: list[Citation] = []
+    built: list[tuple[Citation, int]] = []     # (citation, shared-term count with answer)
     for n in used:
         if n < 1 or n > len(hits):
             continue
         ch = hits[n - 1].chunk
-        m = ch.meta
-        cites.append(
-            Citation(
-                marker=f"[{n}]",
-                label=_cite_label(ch),
-                doc_type=m.document_type.value,
-                section_number=_section_from_path(ch.parent_section_path, m.section_number),
-                notification_number=m.notification_number,
-                effective_date=str(m.effective_date) if m.effective_date else None,
-                source_url=m.source_url,
-                doc_id=ch.doc_id,
-                chunk_id=ch.chunk_id,
-                section_path=ch.parent_section_path,
-            )
-        )
-    # If the model cited nothing, surface the top sources anyway (no silent gaps).
-    if not cites:
-        for i, h in enumerate(hits[:3], 1):
-            m = h.chunk.meta
-            cites.append(
-                Citation(
-                    marker=f"[{i}]", label=_cite_label(h.chunk), doc_type=m.document_type.value,
-                    section_number=_section_from_path(h.chunk.parent_section_path, m.section_number),
-                    notification_number=m.notification_number,
-                    effective_date=str(m.effective_date) if m.effective_date else None,
-                    source_url=m.source_url,
-                    doc_id=h.chunk.doc_id, chunk_id=h.chunk.chunk_id,
-                    section_path=h.chunk.parent_section_path,
-                )
-            )
+        built.append((_make_cite(f"[{n}]", ch), _shared_terms(answer_text, ch.text or "")))
+
+    if built:
+        cites = [c for c, _ in built]
+        # Tier-1: drop a cited source that barely overlaps the answer ("wrong things
+        # referred"). Conservative — only when there is more than one citation, only when
+        # the answer is substantive enough for overlap to be meaningful (a 3-word answer
+        # shares nothing with anything), and never prune to zero (keep the best as a floor).
+        ans_words = len(set(_WORD.findall(answer_text.lower())))
+        if prune and len(built) > 1 and ans_words >= 6:
+            kept = [c for c, sh in built if sh >= min_shared]
+            cites = kept or [max(built, key=lambda cs: cs[1])[0]]
+    else:
+        # Model cited nothing: surface only the SINGLE best source (was top-3 — dumping
+        # three uncited sources was itself a source of "wrong things referred").
+        cites = [_make_cite("[1]", h.chunk) for h in hits[:1]]
     return _disambiguate(cites)

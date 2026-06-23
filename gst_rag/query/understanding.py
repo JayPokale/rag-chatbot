@@ -52,17 +52,32 @@ ABBREV = {
 
 # Multi-token forms that the word-boundary regex won't catch alone (6.P).
 # Matched before the single-word pass; order matters (longer first).
+# `[-\s]0*` tolerates BOTH the separator (space or hyphen) AND a leading zero, so a
+# user's "GSTR 01" / "GSTR-09" / "DRC 01" map to the corpus spelling "GSTR-1" /
+# "GSTR-9" / "DRC-01". The canonical hyphenated token inside the gloss is what the
+# sparse + dense search then matches against the corpus (this was the #1 cause of
+# "form is in the corpus but the bot abstained" — e.g. DRC-01, REG-03, GSTR-1).
 _MULTI_TOKEN_ABBREV: list[tuple[re.Pattern, str]] = [
-    (re.compile(r"\bGSTR[-\s]9C\b", re.I), "GSTR-9C (annual audit reconciliation statement)"),
-    (re.compile(r"\bGSTR[-\s]9\b", re.I), "GSTR-9 (annual return)"),
-    (re.compile(r"\bGSTR[-\s]3B\b", re.I), "GSTR-3B (monthly self-assessed return)"),
-    (re.compile(r"\bGSTR[-\s]2B\b", re.I), "GSTR-2B (auto-drafted ITC statement)"),
-    (re.compile(r"\bGSTR[-\s]2A\b", re.I), "GSTR-2A (auto-drafted purchase details)"),
-    (re.compile(r"\bGSTR[-\s]1\b", re.I), "GSTR-1 (outward supplies return)"),
-    (re.compile(r"\bCMP[-\s]08\b", re.I), "CMP-08 (composition scheme quarterly statement)"),
+    (re.compile(r"\bGSTR[-\s]0*9C\b", re.I), "GSTR-9C (annual audit reconciliation statement)"),
+    (re.compile(r"\bGSTR[-\s]0*9\b", re.I), "GSTR-9 (annual return)"),
+    (re.compile(r"\bGSTR[-\s]0*3B\b", re.I), "GSTR-3B (monthly self-assessed summary return)"),
+    (re.compile(r"\bGSTR[-\s]0*2B\b", re.I), "GSTR-2B (auto-drafted ITC statement)"),
+    (re.compile(r"\bGSTR[-\s]0*2A\b", re.I), "GSTR-2A (auto-drafted purchase details)"),
+    (re.compile(r"\bGSTR[-\s]0*1\b", re.I), "GSTR-1 (outward supplies return)"),
+    (re.compile(r"\bCMP[-\s]0*8\b", re.I), "CMP-08 (composition scheme quarterly statement)"),
     (re.compile(r"\be[-\s]way\s+bill\b", re.I), "e-way bill (electronic waybill for goods transport)"),
-    (re.compile(r"\bDRC[-\s]03\b", re.I), "DRC-03 (voluntary tax payment form)"),
+    (re.compile(r"\bDRC[-\s]0*1\b", re.I), "DRC-01 (summary of show cause notice of demand)"),
+    (re.compile(r"\bDRC[-\s]0*3\b", re.I), "DRC-03 (voluntary tax payment form)"),
+    (re.compile(r"\bDRC[-\s]0*7\b", re.I), "DRC-07 (summary of demand order)"),
+    (re.compile(r"\bREG[-\s]0*1\b", re.I), "REG-01 (registration application)"),
+    (re.compile(r"\bREG[-\s]0*3\b", re.I), "REG-03 (notice seeking clarification on registration)"),
+    (re.compile(r"\bPMT[-\s]0*6\b", re.I), "PMT-06 (electronic cash-ledger payment challan)"),
 ]
+
+# "u/s 74" / "u/s74" -> the search text needs the corpus spelling "section 74"; the bare
+# "u/s" token alone matches nothing. Appends "(section N)" (slash required, so the word
+# "us" can't trip it). Subsection refs like "u/s 9(5)" are preserved.
+_US_SECTION = re.compile(r"\bu/s\.?\s*(\d+[A-Za-z]?(?:\([0-9a-z]+\))*)", re.I)
 
 _HSN = re.compile(r"\bHSN\s*[:\-]?\s*(\d{2,8})\b", re.I)
 _SECTION = re.compile(r"\b(?:section|sec\.?|u/s)\s*(\d+[A-Z]?(?:\([0-9a-z]+\))*)", re.I)
@@ -88,6 +103,9 @@ def _normalize(text: str) -> str:
 
 
 def _expand(text: str) -> str:
+    # "u/s N" -> append the corpus spelling "(section N)" before anything else.
+    text = _US_SECTION.sub(lambda m: f"{m.group(0)} (section {m.group(1)})", text)
+
     # Multi-token pass first (GSTR-3B, CMP-08, etc.) — preserves original + appends expansion.
     for pat, expansion in _MULTI_TOKEN_ABBREV:
         def _mt_repl(m: re.Match, exp: str = expansion) -> str:

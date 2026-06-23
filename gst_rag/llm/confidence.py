@@ -57,5 +57,23 @@ def score_confidence(hits: list[RetrievalHit], reranked: Optional[bool] = None) 
     return round(0.6 * separation + 0.4 * coverage, 3)
 
 
-def should_abstain(confidence: float) -> bool:
-    return confidence < get_settings().confidence_threshold
+def reference_dominated(hits: list[RetrievalHit]) -> bool:
+    """True when the best evidence is case-law (the secondary reference index leads the
+    result). Case headnote prose scores systematically lower on the cross-encoder than
+    statute text that quotes the query verbatim, so a reference-led answer needs a lower
+    abstain floor — otherwise valid rulings are gated out as 'insufficient source'. The
+    TOP hit's origin decides, since that's what leads the answer."""
+    return bool(hits) and getattr(hits[0], "origin", "primary") == "reference"
+
+
+def should_abstain(confidence: float, *, reference_dominated: bool = False) -> bool:
+    """Abstain when confidence is below the gate. Statute answers use the strict default
+    threshold; a case-law-led answer (reference_dominated) uses the lower
+    `confidence.reference_threshold` because case prose scores lower by nature — these are
+    clearly-labelled supplementary citations, still grounded in a retrieved ruling and
+    still verified downstream, so a lower bar is acceptable for the reference layer."""
+    s = get_settings()
+    thr = s.confidence_threshold
+    if reference_dominated:
+        thr = float(s.p("confidence", "reference_threshold", default=thr))
+    return confidence < thr

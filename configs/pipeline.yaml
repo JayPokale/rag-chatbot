@@ -78,11 +78,42 @@ chunking:
                                #   Env CONTEXTUAL_RETRIEVAL=true overrides this knob.
 
 confidence:
-  threshold: 0.45           # below → abstain
+  threshold: 0.45           # below → abstain (statute / primary index)
+  reference_threshold: 0.30 # lower floor when the answer is LED by a case-law (reference
+                            #   index) hit — case headnote prose scores lower on the
+                            #   cross-encoder than statute that quotes the query verbatim,
+                            #   so the strict 0.45 gates out valid rulings. Reference hits
+                            #   are clearly labelled + still verified, so a lower bar is ok.
+                            #   Set == threshold to disable the relaxation.
   spread_min: 0.05          # top1-top2 score gap floor
   abstain_message: >
     Insufficient authoritative source found. Please consult a GST professional
     or refine the question.
+
+orchestration:
+  web_enabled: false        # Tier-2 official-domain web tool. OFF by default: even when on
+                            #   it is a no-op until a search/fetch provider is registered via
+                            #   orchestration.web.set_provider(). When enabled + a provider is
+                            #   wired, a recency/fact query that retrieval can't answer is
+                            #   looked up on official GST domains BEFORE the general fallback.
+  web_allowlist:            # results accepted ONLY from these domains (+ their subdomains)
+    - cbic-gst.gov.in
+    - gst.gov.in
+    - cbic.gov.in
+    - gstcouncil.gov.in
+    - pib.gov.in
+
+general_fallback:
+  enabled: true             # when grounded retrieval ABSTAINS on a general/conceptual
+                            #   question (e.g. "what is GST", "how to pay tax", "what is
+                            #   RCM"), answer from general GST knowledge in plain language
+                            #   — clearly labelled, no citations — instead of a hard
+                            #   "insufficient source". Makes the bot behave like an
+                            #   assistant, not a bare retrieval system. Rate + computation
+                            #   routes are NOT affected (they abstain earlier and must stay
+                            #   exact). No-op when no live LLM (falls back to abstain).
+  temperature: 0.3          # slightly warmer than grounded (0.1) for natural language
+  max_tokens: 700
 
 debate:
   enabled: true
@@ -112,6 +143,19 @@ generation:
                             #   + the verifier pass blew TPM -> 429 -> stub). Enough for
                             #   a structured GST answer. Raise once the LLM is self-hosted.
   structured_output: true   # rule → exception → condition → rate → citation
+  # Tier 1 answer-quality: feed only the most relevant chunks into the answer context.
+  # Fewer, tighter chunks -> less tangential "unnecessary info" and fewer chunks for the
+  # model to wrongly cite. Applied to the SAME hit list that feeds citations, so [n]
+  # numbering stays consistent.
+  context_max_blocks: 5     # hard cap on context blocks (was effectively rerank_top_n=6)
+  context_min_rel: 0.35     # drop a chunk scoring below this fraction of the TOP rerank
+                            #   score (the relevance tail that bloats answers). The top hit
+                            #   is always kept. 0.0 disables the floor.
+  prune_citations: true     # drop a cited source whose text barely overlaps the answer
+                            #   (the "wrong things referred" case) — conservative, never
+                            #   removes the last remaining citation.
+  citation_min_shared: 3    # a cited chunk must share >= this many content words with the
+                            #   answer to survive pruning (only enforced when >1 citation)
 
 verifier:
   model: primary            # primary = higher precision (fewer false alarms) | small = cheaper
