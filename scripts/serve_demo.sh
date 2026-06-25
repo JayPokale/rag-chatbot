@@ -10,7 +10,9 @@
 #   bash scripts/serve_demo.sh
 set -uo pipefail
 
-cd ~/jay_pokale/gst_serve
+# cd to this repo's root (script lives in <repo>/scripts/), so the launcher works
+# from any clone path — no hardcoded gst_serve.
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 HOST=$(hostname -s)
 case "$HOST" in
