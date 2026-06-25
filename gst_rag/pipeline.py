@@ -7,13 +7,14 @@ UNDERSTAND -> ROUTE -> (cache | rate-SQL | graph multi-hop | hybrid RAG)
 from __future__ import annotations
 
 from .config import get_settings
-from .llm.confidence import reference_dominated, score_confidence, should_abstain
+from .llm.confidence import names_top_provision, reference_dominated, score_confidence, should_abstain
 from .llm.debate import debate, needs_debate
-from .llm.generate import generate_answer
+from .llm.generate import general_supplement, generate_answer
 from .llm.verifier import verify
 from .logging_utils import audit, get_logger, trace
 from .query import route, understand
 from .query.condense import condense
+from .query.normalize import normalize_query
 from .query.router import Route
 from .schema import Answer
 from .citations import resolve_citations
@@ -92,7 +93,14 @@ _INSUFFICIENT = _re.compile(
     r"(?:determine|find|answer|conclude|ascertain|tell|provide\s+an?\s+answer)"
     # (c) "no information/mention/details about/on/regarding ..."
     r"|\bno\s+(?:information|mention|reference|details?|data)\s+"
-    r"(?:is\s+\w+\s+)?(?:about|on|regarding|of)\b",
+    r"(?:is\s+\w+\s+)?(?:about|on|regarding|of)\b"
+    # (d) decline phrased with INSUFFICIENCY rather than "does not contain": e.g.
+    #     "the provided context is insufficient to define GST" (the 'what is GST'
+    #     non-answer) or "insufficient information to answer". The grounded model
+    #     declines, so fall back to the general LLM answer instead of shipping this.
+    r"|(?:context|information|sources?|passages?|provided\s+(?:text|material|context))"
+    r"[^.]{0,40}?\b(?:insufficient|inadequate|not\s+sufficient|lacking|silent)\b"
+    r"|\binsufficient\s+(?:context|information|sources?|material|details?|data)\b",
     _re.I,
 )
 
@@ -102,6 +110,15 @@ def _looks_insufficient(text: str) -> bool:
     should become a clean scoped abstain rather than a verbose decline that cites
     irrelevant provisions."""
     return bool(text) and bool(_INSUFFICIENT.search(text))
+
+
+# fix B: visible trust boundary between the cited grounded answer (above) and the
+# model's own-knowledge context (below). Markdown rule + labelled, so the UI renders a
+# clear separation and the reader always knows which part is sourced.
+_SUPPLEMENT_HEADER = (
+    "\n\n---\n\nℹ️ *General context* — added from the model's own knowledge, **not** from "
+    "the cited sources above. Verify any specifics against CBIC or a GST professional.\n\n"
+)
 
 
 _GENERAL_BANNER = (
@@ -352,6 +369,14 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     standalone = condense(clean_query, history)
     trace(query_id, "condense", ms=round((t0() - _ts) * 1000, 1), standalone=standalone)
 
+    # fix B: gated spelling/grammar repair. No-op (no LLM) unless the query has a
+    # misspelled GST keyword, so clean queries pay zero latency. Runs AFTER condense so
+    # a follow-up is resolved first, BEFORE understand so the cleaned text drives the
+    # section-anchor regex + sparse retrieval.
+    _ts = t0()
+    standalone = normalize_query(standalone)
+    trace(query_id, "normalize", ms=round((t0() - _ts) * 1000, 1), normalized=standalone)
+
     _ts = t0()
     qa = understand(standalone)
     trace(query_id, "understand", ms=round((t0() - _ts) * 1000, 1),
@@ -432,6 +457,8 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
 
     _ts = t0()
     confidence = score_confidence(hits, reranked=_reranked())
+    if names_top_provision(hits, qa.sections, qa.rules):
+        confidence = max(confidence, float(get_settings().p("confidence", "named_provision_floor", default=0.7)))
     ref_dom = reference_dominated(hits)
     abstain = bool(not hits or should_abstain(confidence, reference_dominated=ref_dom))
     trace(query_id, "gate", ms=round((t0() - _ts) * 1000, 1), confidence=confidence,
@@ -525,6 +552,17 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     if pol_reasons:  # warn-level: answer stands, caution appended
         text += "\n\n⚠ " + "; ".join(pol_reasons) + "."
 
+    # --- fix B: fenced general-knowledge supplement on a grounded answer ---
+    # The cited answer stays strict (statute only); the model's own knowledge is added
+    # AFTER it, behind a visible "not from cited sources" boundary, so the two never blur.
+    # Gated to a real, verifier-ok grounded answer (no supplement on flags/abstains).
+    if (s.p("generation", "general_supplement", default=False)
+            and route_name in ("provision", "procedural")
+            and not _is_stub(text) and vr.get("ok")):
+        supp = general_supplement(qa.normalized, text)
+        if supp:
+            text += _SUPPLEMENT_HEADER + supp
+
     # --- output scan (v2): redact any PII leaked into the answer; flag echoed injection ---
     from .query.security import scan_output
     text, out_report = scan_output(text)
@@ -571,6 +609,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     from .query.security import scan_input
     clean_query, _sec = scan_input(query)
     standalone = condense(clean_query, history)
+    standalone = normalize_query(standalone)   # fix B: gated typo/grammar repair (no-op if clean)
     yield _status("reading", "Reading your question…")
 
     qa = understand(standalone)
@@ -681,6 +720,8 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         yield _status("recheck", "Re-checked the sources for a closer match")
 
     confidence = score_confidence(hits, reranked=_reranked())
+    if names_top_provision(hits, qa.sections, qa.rules):
+        confidence = max(confidence, float(get_settings().p("confidence", "named_provision_floor", default=0.7)))
     as_of = str(qa.as_of) if qa.as_of else None
 
     if not hits or should_abstain(confidence, reference_dominated=reference_dominated(hits)):
@@ -739,6 +780,17 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         note = ["\n\n⚠ Verifier could not ground these statements in the cited sources; treat with caution:"]
         note += [f"  • {claim}" for claim in vr.get("unsupported", [])[:3]]
         text += "\n".join(note)
+
+    # fix B: fenced general-knowledge supplement (parity with answer_query); streamed as a
+    # trailing block so the UI shows it under the visible "not from cited sources" rule.
+    if (s.p("generation", "general_supplement", default=False)
+            and route_name in ("provision", "procedural")
+            and not _is_stub(text) and vr.get("ok")):
+        supp = general_supplement(qa.normalized, text)
+        if supp:
+            block = _SUPPLEMENT_HEADER + supp
+            text += block
+            yield {"type": "token", "text": block}
 
     ans = Answer(
         query=query, route=route_name, text=text, citations=citations,

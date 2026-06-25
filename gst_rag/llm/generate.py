@@ -1,6 +1,8 @@
 """Grounded answer generation."""
 from __future__ import annotations
 
+import re
+
 from ..config import get_settings
 from ..schema import RetrievalHit
 from .client import get_llm
@@ -9,6 +11,8 @@ from .prompts import (
     GENERAL_TEMPLATE,
     SYSTEM_GENERAL,
     SYSTEM_GROUNDED,
+    SYSTEM_WEB,
+    WEB_SUMMARY_TEMPLATE,
     build_context,
 )
 
@@ -59,3 +63,91 @@ def general_answer(question: str) -> str:
         temperature=s.p("general_fallback", "temperature", default=0.3),
         max_tokens=s.p("general_fallback", "max_tokens", default=700),
     )
+
+
+# fix B: a section/rule number or a rate in the "general context" supplement means the
+# model ignored the no-citation rule -> drop the whole supplement so the cited answer keeps
+# the ONLY citations. High-precision (number-anchored), so plain prose isn't rejected.
+_SUPP_FORBIDDEN = re.compile(r"\b(?:section|sec\.?|rule)\s*\d|\d+\s*%|₹|\brs\.?\s*\d", re.I)
+
+_SUPP_SYS = (
+    "You add brief, plain-language general context to a GST answer that was already given "
+    "from official sources. You are a helpful tax explainer, not a citation engine."
+)
+_SUPP_PROMPT = (
+    "An official, source-cited answer was already given for the question below. Add at "
+    "most 2-3 sentences of helpful GENERAL context a practitioner might add — practical "
+    "clarification, a common pitfall, or plain-language framing.\n"
+    "STRICT RULES:\n"
+    "- Do NOT cite or invent any section numbers, rule numbers, rates, dates, or form "
+    "names — those belong to the official answer.\n"
+    "- Do NOT repeat what the answer already says.\n"
+    "- If you have nothing genuinely useful to add, output exactly: NONE\n\n"
+    "QUESTION: {q}\n\nOFFICIAL ANSWER:\n{ans}\n\nGENERAL CONTEXT:"
+)
+
+
+def general_supplement(question: str, grounded_answer: str) -> str:
+    """Short model-knowledge note to fence onto a GROUNDED answer (fix B). Returns "" when
+    the model declines (NONE), is stubbed, or breaks the no-citation rule — so the cited
+    answer is never polluted with un-sourced section/rate claims."""
+    s = get_settings()
+    llm = get_llm()
+    if not llm.is_real:
+        return ""
+    try:
+        out = llm.complete(
+            _SUPP_PROMPT.format(q=question, ans=grounded_answer[:1500]),
+            system=_SUPP_SYS, model="small",
+            temperature=s.p("generation", "supplement_temperature", default=0.3),
+            max_tokens=s.p("generation", "supplement_max_tokens", default=220),
+        ).strip()
+    except Exception:
+        return ""
+    if not out or out.upper().startswith("NONE") or out.startswith("[STUB"):
+        return ""
+    if _SUPP_FORBIDDEN.search(out):           # leaked a citation/rate -> distrust, drop
+        return ""
+    return out
+
+
+def web_summarize(question: str, source_text: str, url: str) -> str:
+    """Condense a fetched OFFICIAL-source page into a tight answer to `question`. The
+    source is trusted (allowlist-checked + injection-scanned upstream), so quoting its
+    specific figures is allowed — but the model is told to use ONLY the source text.
+    Returns the client's stub marker when no live LLM is configured, so the caller can
+    fall back to presenting the raw snippet instead of a useless stub."""
+    s = get_settings()
+    # qwen3.x are hybrid THINKING models: by default they emit a <think>…</think> chain
+    # before the answer, which wastes the token budget and would leak into the reply. This
+    # is an extractive task — no deliberation needed — so request non-thinking mode
+    # (`/no_think`, honoured by qwen3.x; harmless text to other models) and strip any think
+    # block defensively in case one slips through.
+    prompt = WEB_SUMMARY_TEMPLATE.format(question=question, url=url, source=source_text)
+    out = get_llm().complete(
+        prompt,
+        system=SYSTEM_WEB,
+        model=s.p("orchestration", "web_summary_model", default="qwen/qwen3.6-27b"),
+        temperature=s.p("orchestration", "web_summary_temperature", default=0.1),
+        max_tokens=s.p("orchestration", "web_summary_max_tokens", default=600),
+    )
+    # reasoning_effort="none" is applied automatically for qwen by the client, so no
+    # <think> trace is emitted; _strip_think stays as belt-and-suspenders.
+    return _strip_think(out)
+
+
+_THINK_BLOCK = re.compile(r"<think>.*?</think>\s*", re.S | re.I)
+_THINK_OPEN = re.compile(r"<think>.*$", re.S | re.I)   # unclosed (budget cut mid-think)
+
+
+def _strip_think(text: str) -> str:
+    """Remove qwen-style <think> reasoning so only the answer remains. A closed block
+    ("<think>…</think> answer") leaves the answer; an UNCLOSED one (truncated mid-think)
+    drops from the tag to the end — what follows is reasoning, not answer. Primary defence
+    is Groq reasoning_format=hidden; this is the belt-and-suspenders for a leaked tag."""
+    if "<think>" not in text.lower():
+        return text.strip()
+    cleaned = _THINK_BLOCK.sub("", text)
+    if "<think>" in cleaned.lower():               # still open -> drop from the tag onward
+        cleaned = _THINK_OPEN.sub("", cleaned)
+    return cleaned.strip()

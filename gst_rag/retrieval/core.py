@@ -105,7 +105,17 @@ def _merge_named_provisions(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
         from ..vectorstore import get_store
         keys = [canon_ref(f"section {s}") for s in secs] + [canon_ref(f"rule {r}") for r in rules]
         have = {h.chunk.chunk_id for h in hits}
-        new_ids = [c for c in get_graph().chunk_ids_for(keys) if c not in have]
+        graph = get_graph()
+        # GAP-ONLY fetch: add a named provision's chunks ONLY when that provision is
+        # ENTIRELY absent from the candidate pool (a true recall gap, e.g. §7 for "definition
+        # of supply"). If any chunk of the provision is already present, skip it — prepending
+        # its chapeau would just displace the already-retrieved relevant sub-clause (the
+        # measured-negative regression this avoids).
+        new_ids: list[str] = []
+        for key in keys:
+            ids = graph.chunk_ids_for([key])
+            if ids and not any(c in have for c in ids):
+                new_ids.extend(c for c in ids if c not in have)
         if not new_ids:
             return hits
         extra = get_store().get_by_ids(new_ids)

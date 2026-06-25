@@ -66,6 +66,19 @@ def reference_dominated(hits: list[RetrievalHit]) -> bool:
     return bool(hits) and getattr(hits[0], "origin", "primary") == "reference"
 
 
+def names_top_provision(hits: list[RetrievalHit], sections, rules) -> bool:
+    """True when the query NAMED a section/rule (explicitly or via concept-anchoring) and the
+    top hit is the EXACT match for it. That's a high-precision signal: the cross-encoder's
+    absolute score can be modest for terse statutory clauses (e.g. §9(5) ≈ §9(4)), dragging
+    confidence under the gate even though we retrieved exactly the asked-for provision. The
+    caller uses this to floor confidence so a correct named-provision hit isn't discarded to
+    the (possibly wrong) general fallback."""
+    if not hits or not (sections or rules):
+        return False
+    from ..retrieval.reranker import _ref_level
+    return _ref_level(hits[0].chunk, set(sections), set(rules)) == 2
+
+
 def should_abstain(confidence: float, *, reference_dominated: bool = False) -> bool:
     """Abstain when confidence is below the gate. Statute answers use the strict default
     threshold; a case-law-led answer (reference_dominated) uses the lower

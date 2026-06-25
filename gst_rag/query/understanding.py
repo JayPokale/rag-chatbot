@@ -80,8 +80,49 @@ _MULTI_TOKEN_ABBREV: list[tuple[re.Pattern, str]] = [
 _US_SECTION = re.compile(r"\bu/s\.?\s*(\d+[A-Za-z]?(?:\([0-9a-z]+\))*)", re.I)
 
 _HSN = re.compile(r"\bHSN\s*[:\-]?\s*(\d{2,8})\b", re.I)
-_SECTION = re.compile(r"\b(?:section|sec\.?|u/s)\s*(\d+[A-Z]?(?:\([0-9a-z]+\))*)", re.I)
+# Typo-tolerant "section" word (fix A): canonical + the common misspellings that
+# otherwise defeat the anchor ("secton", "sectoin", "seciton", "sectin"). High-precision:
+# "sec" must be followed by a LISTED suffix then a number (or a bare number), so
+# "second 3" / "sector 9" / "secure 5" can't false-trigger (their middle letters aren't a
+# listed suffix and aren't a digit). Always anchored to a following section number.
+_SECW = r"(?:u/s\.?|sec(?:tions?|toins?|itons?|tons?|tins?)?\.?)"
+_SECTION = re.compile(rf"\b{_SECW}\s*(\d+[A-Z]?(?:\([0-9a-z]+\))*)", re.I)
 _RULE = re.compile(r"\brule\s*(\d+[A-Z]?)", re.I)
+
+# Concept -> governing provision. A user who asks the LEGAL QUESTION without citing the
+# section ("ineligible ITC", "definition of supply") still needs the governing provision
+# anchored, so retrieval's section-boost + named-fetch can surface it instead of a merely
+# phrase-similar chunk (the §17(5)->Rule 58, §7->§15 misses). Each entry maps a tight,
+# multi-word phrase to (section, rule). Anchored so "value/place of supply" is NOT pulled
+# to §7, and only fires when the query doesn't already name that provision.
+#
+# NOTE on coverage: only map a concept to a section that is ACTUALLY in the corpus. CGST §7
+# (scope of supply) is currently MISSING from the statute index (the only "Section 7" present
+# is the GST Compensation Act's §7), so mapping "definition of supply"->§7 would mis-boost the
+# wrong Act. Left out deliberately until §7 is re-ingested — "definition of supply" then
+# correctly falls to low-confidence/general rather than citing the wrong provision.
+_CONCEPT_PROVISION: list[tuple[re.Pattern, str | None, str | None]] = [
+    (re.compile(r"\b(ineligible|blocked|disallowed|not allowed|cannot avail|can'?t avail|not available)\b[^.]*\b(itc|input tax credit|credit)\b", re.I), "17(5)", None),
+    (re.compile(r"\b(itc|input tax credit)\b[^.]*\b(ineligible|blocked|disallowed|not (allowed|available)|restricted)\b", re.I), "17(5)", None),
+    (re.compile(r"\breverse charge\b[^.]*\b(e-?commerce|electronic commerce operator|ecom)", re.I), "9(5)", None),
+]
+
+
+def _concept_provisions(query: str, sections: list[str], rules: list[str]) -> tuple[list[str], list[str], str]:
+    """Append the governing section/rule for a recognised legal concept (when not already
+    cited). Returns (sections, rules, anchor_suffix) — the suffix is appended to the
+    normalized query so the section-boost + sparse match see the provision number."""
+    suffix = ""
+    for pat, sec, rule in _CONCEPT_PROVISION:
+        if not pat.search(query):
+            continue
+        if sec and sec not in sections:
+            sections.append(sec)
+            suffix += f" section {sec}"
+        if rule and rule not in rules:
+            rules.append(rule)
+            suffix += f" rule {rule}"
+    return sections, rules, suffix
 _NOTIF = re.compile(r"\b(\d{1,3}/\d{4})(?:-[A-Za-z ]+)?\b")
 _AS_OF = re.compile(r"\b(?:as of|as on|in|for|during)\s+([A-Za-z]+\s*\d{4}|\d{4})\b", re.I)
 
@@ -158,6 +199,10 @@ def understand(query: str) -> QueryAnalysis:
     normalized = _expand(query.strip())
     sections = [m.group(1) for m in _SECTION.finditer(query)]
     rules = [m.group(1) for m in _RULE.finditer(query)]
+    # Anchor the governing provision for recognised concepts ("ineligible ITC" -> §17(5),
+    # "definition of supply" -> §7) so the section-boost/named-fetch surface it.
+    sections, rules, anchor = _concept_provisions(query, sections, rules)
+    normalized = (normalized + anchor) if anchor else normalized
     notifs = [m.group(1) for m in _NOTIF.finditer(query)]
     hsn = [m.group(1) for m in _HSN.finditer(query)]
     # multi-hop heuristic: conjunctions + conditions => likely needs graph expansion

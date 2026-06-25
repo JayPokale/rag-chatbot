@@ -23,6 +23,14 @@ from ..logging_utils import get_logger
 log = get_logger("llm")
 
 
+def _is_reasoning_model(model_id: str) -> bool:
+    """True for hybrid 'thinking' models (qwen3.x, deepseek-r1) that emit a <think>
+    trace unless told otherwise. Used to auto-apply Groq reasoning_effort="none" so no
+    trace leaks (and the token budget isn't burned) when one is the single model."""
+    m = model_id.lower()
+    return "qwen3" in m or "qwen/qwen" in m or "deepseek" in m or "-r1" in m
+
+
 def _retry_after(resp: "httpx.Response") -> float:
     """Seconds to wait from a 429's Retry-After header (0 if absent/unparseable).
 
@@ -37,13 +45,25 @@ def _retry_after(resp: "httpx.Response") -> float:
     except (TypeError, ValueError):
         return 0.0
 
+# COEFT AI-model API (self-hosted, OpenAI-ish). Self-signed cert (verify off) and a
+# NON-standard non-stream response field (`message.textContent`, not `.content`); stream
+# uses standard `delta.content`. `gemma-4-31b` is the working vLLM model (no CoT).
+COEFT_BASE = "https://103.230.85.253/aimodelapi/v1"
+COEFT_MODEL_DEFAULT = "gemma-4-31b"
+
 # Groq free endpoint + open-weight model ids.
 GROQ_BASE = "https://api.groq.com/openai/v1"
 GROQ_MODELS = {
     "primary": "llama-3.3-70b-versatile",
     "small": "llama-3.1-8b-instant",
     "gemma": "gemma2-9b-it",
-    "qwen": "qwen-2.5-32b",
+    # qwen-2.5-32b was retired by Groq (404s). Current live qwen ids below. qwen3.6-27b
+    # (Apr-2026, newer gen, native document understanding) is the web-summary default —
+    # faithful extractive squeeze of fetched official pages, faster + lighter on rate
+    # limits than the 70B primary.
+    "qwen": "qwen/qwen3-32b",
+    "qwen3": "qwen/qwen3-32b",
+    "qwen36": "qwen/qwen3.6-27b",
 }
 
 # OpenRouter (OpenAI-compatible) — higher rate limits than Groq free tier.
@@ -67,22 +87,48 @@ class LLMClient:
         # heavily upstream-rate-limited (429) and silently degrade to the stub.
         # Groq's free tier serves the same open-weight Llama-3.3-70B reliably.
         # On a Groq 429/error, complete() auto-falls to the OpenRouter :free
-        # fallback (see _fallback) before giving up to the stub.
+        # fallback chain (see _fallbacks) before giving up to the stub.
+        coeft_key = os.getenv("COEFT_API_KEY")
         groq_key = os.getenv("GROQ_API_KEY")
+        groq_key2 = os.getenv("GROQ_API_KEY_2")
         openrouter_key = os.getenv("OPENROUTER_API_KEY")
-        self._fallback: Optional[dict] = None
-        if groq_key:
+        # One-model lock: when set, every task (primary/small/web-summary) resolves to
+        # this single id (see _model_id). Empty = normal per-task model selection.
+        self.single_model = os.getenv("GST_SINGLE_MODEL", "").strip()
+        # Ordered fallback chain tried (in order) when the primary call errors/429s.
+        self._fallbacks: list[dict] = []
+        # TLS verification (off only for COEFT's self-signed cert).
+        self._verify = True
+        if coeft_key:
+            # COEFT is the SOLE provider when configured ("implement only that LLM"): no
+            # Groq/OpenRouter fallback. One working model -> lock every task onto it.
+            self.base_url = os.getenv("COEFT_BASE_URL", COEFT_BASE)
+            self.api_key = coeft_key
+            self.model_primary = os.getenv("COEFT_MODEL", COEFT_MODEL_DEFAULT)
+            self.model_small = self.model_primary
+            self.single_model = self.model_primary    # override any stale GST_SINGLE_MODEL
+            self._verify = False                       # self-signed cert
+        elif groq_key:
             self.base_url = GROQ_BASE
             self.api_key = groq_key
             self.model_primary = os.getenv("GROQ_MODEL", GROQ_MODELS["primary"])
             self.model_small = os.getenv("GROQ_MODEL_SMALL", GROQ_MODELS["small"])
+            # Second Groq key first: same models/endpoint, separate free-tier quota, so a
+            # key-1 429 just retries on key-2 before degrading to OpenRouter's slower :free.
+            if groq_key2:
+                self._fallbacks.append({
+                    "base_url": GROQ_BASE,
+                    "api_key": groq_key2,
+                    "primary": self.model_primary,
+                    "small": self.model_small,
+                })
             if openrouter_key:
-                self._fallback = {
+                self._fallbacks.append({
                     "base_url": OPENROUTER_BASE,
                     "api_key": openrouter_key,
                     "primary": os.getenv("OPENROUTER_MODEL", OPENROUTER_MODELS["primary"]),
                     "small": os.getenv("OPENROUTER_MODEL_SMALL", OPENROUTER_MODELS["small"]),
-                }
+                })
         elif openrouter_key:
             self.base_url = OPENROUTER_BASE
             self.api_key = openrouter_key
@@ -95,9 +141,9 @@ class LLMClient:
             self.model_small = s.llm_model_small
         self._real = bool(self.api_key) and self.api_key not in ("", "EMPTY")
         if self._real:
-            log.info("LLM endpoint %s model=%s (fallback=%s)",
-                     self.base_url, self.model_primary,
-                     self._fallback["base_url"] if self._fallback else "none")
+            log.info("LLM endpoint %s model=%s (fallbacks=%s)",
+                     self.base_url, self.single_model or self.model_primary,
+                     [f["base_url"] for f in self._fallbacks] or "none")
         else:
             log.warning("LLM stub mode (no GROQ_API_KEY / OPENROUTER_API_KEY). Answers are placeholders.")
 
@@ -106,7 +152,30 @@ class LLMClient:
         return self._real
 
     def _model_id(self, model: str) -> str:
-        return self.model_small if model == "small" else self.model_primary
+        # Single-model lock (GST_SINGLE_MODEL): when the deployment is allowed only ONE
+        # model id, force EVERY task onto it — primary, small, and the qwen web-summary
+        # literal alike. Overrides all per-task selection below.
+        if self.single_model:
+            return self.single_model
+        # "primary"/"small" -> the active provider's configured ids. Any other value is a
+        # per-task override: a known alias (mapped via GROQ_MODELS) or a literal model id
+        # passed straight through (e.g. "qwen/qwen3.6-27b" for web summarisation).
+        if model == "small":
+            return self.model_small
+        if model == "primary":
+            return self.model_primary
+        return GROQ_MODELS.get(model, model)
+
+    @staticmethod
+    def _reff(model_id: str) -> Optional[str]:
+        # reasoning_effort to send. For a hybrid thinking model (qwen3.x / deepseek) this
+        # pipeline wants NO chain-of-thought: it's grounded/extractive RAG, and leaving
+        # reasoning on (a) leaks the <think> trace and (b) burns the whole max_tokens
+        # budget on reasoning -> EMPTY answer (Groq: reasoning_format=hidden does NOT stop
+        # it; only reasoning_effort="none" does). Non-reasoning models (llama) get nothing.
+        if _is_reasoning_model(model_id):
+            return "none"
+        return None
 
     def complete(
         self,
@@ -122,21 +191,26 @@ class LLMClient:
         if system:
             msgs.append({"role": "system", "content": system})
         msgs.append({"role": "user", "content": prompt})
+        mid = self._model_id(model)
         try:
-            return self._post(self.base_url, self.api_key, self._model_id(model),
-                              msgs, temperature, max_tokens)
+            return self._post(self.base_url, self.api_key, mid,
+                              msgs, temperature, max_tokens, self._reff(mid), self._verify)
         except Exception as e:  # pragma: no cover
             log.error("LLM primary call failed: %s", e)
-            # Both free, so fall to the OpenRouter :free endpoint on a Groq error.
-            if self._fallback:
-                fb = self._fallback
-                fb_model = fb["small"] if model == "small" else fb["primary"]
+            # All free, so walk the fallback chain (Groq key-2 -> OpenRouter :free) in order.
+            for fb in self._fallbacks:
+                # Single-model lock applies to the Groq fallback (key-2) too; OpenRouter
+                # is a different host with its own id namespace, so it keeps its own.
+                if self.single_model and fb["base_url"] == GROQ_BASE:
+                    fb_model = self.single_model
+                else:
+                    fb_model = fb["small"] if model == "small" else fb["primary"]
                 try:
                     log.warning("falling back to %s model=%s", fb["base_url"], fb_model)
                     return self._post(fb["base_url"], fb["api_key"], fb_model,
-                                      msgs, temperature, max_tokens)
+                                      msgs, temperature, max_tokens, self._reff(fb_model), self._verify)
                 except Exception as e2:  # pragma: no cover
-                    log.error("LLM fallback call failed: %s", e2)
+                    log.error("LLM fallback (%s) failed: %s", fb["base_url"], e2)
             return self._stub(prompt)
 
     def stream(
@@ -156,9 +230,10 @@ class LLMClient:
         if system:
             msgs.append({"role": "system", "content": system})
         msgs.append({"role": "user", "content": prompt})
+        mid = self._model_id(model)
         try:
-            yield from self._post_stream(self.base_url, self.api_key, self._model_id(model),
-                                         msgs, temperature, max_tokens)
+            yield from self._post_stream(self.base_url, self.api_key, mid,
+                                         msgs, temperature, max_tokens, self._reff(mid), self._verify)
         except Exception as e:  # pragma: no cover
             log.error("LLM stream failed (%s); falling back to non-stream", e)
             try:
@@ -168,21 +243,28 @@ class LLMClient:
 
     @staticmethod
     def _post_stream(base_url: str, api_key: str, model: str, msgs: list,
-                     temperature: float, max_tokens: int):
+                     temperature: float, max_tokens: int, reasoning_effort: Optional[str] = None,
+                     verify: bool = True):
         import json as _json
 
+        body = {
+            "model": model,
+            "messages": msgs,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        # reasoning_effort="none" -> qwen3.x/deepseek skip the <think> phase entirely, so
+        # no reasoning tokens stream to the UI and the budget goes to the answer.
+        if reasoning_effort:
+            body["reasoning_effort"] = reasoning_effort
         with httpx.stream(
             "POST",
             f"{base_url}/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": model,
-                "messages": msgs,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-                "stream": True,
-            },
+            json=body,
             timeout=120,
+            verify=verify,
         ) as r:
             r.raise_for_status()
             for line in r.iter_lines():
@@ -199,25 +281,41 @@ class LLMClient:
                     yield delta
 
     @staticmethod
+    def _content(resp_json: dict) -> str:
+        # Standard OpenAI puts the text in message.content; the COEFT API uses a
+        # NON-standard message.textContent (and leaves .content null). Accept either.
+        msg = resp_json["choices"][0]["message"]
+        return msg.get("content") or msg.get("textContent") or ""
+
+    @staticmethod
     def _post(base_url: str, api_key: str, model: str, msgs: list,
-              temperature: float, max_tokens: int) -> str:
+              temperature: float, max_tokens: int, reasoning_effort: Optional[str] = None,
+              verify: bool = True) -> str:
         # Free tiers (Groq / OpenRouter :free) throttle hard; a burst of verifier +
         # debate calls trips 429. Retry on 429 honouring Retry-After before giving up,
         # so transient rate-limits don't collapse the answer to a stub.
         # 1 retry by default: one quick backoff, then raise so complete() fails over
         # to the fallback provider (also free) instead of looping on a throttled one.
         retries = int(os.getenv("LLM_MAX_RETRIES", "1"))
+        body = {
+            "model": model,
+            "messages": msgs,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        # qwen3.x/deepseek are hybrid thinking models. reasoning_effort="none" turns the
+        # <think> phase OFF entirely (Groq) — without it they spend the whole token budget
+        # reasoning and return an EMPTY answer. Only sent when set, so non-reasoning models
+        # (llama-3.3) aren't handed an unsupported field.
+        if reasoning_effort:
+            body["reasoning_effort"] = reasoning_effort
         for attempt in range(retries + 1):
             r = httpx.post(
                 f"{base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "messages": msgs,
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                },
+                json=body,
                 timeout=60,
+                verify=verify,
             )
             if r.status_code == 429 and attempt < retries:
                 wait = _retry_after(r) or min(2 ** attempt, 8)
@@ -225,9 +323,9 @@ class LLMClient:
                 time.sleep(wait)
                 continue
             r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"]
+            return LLMClient._content(r.json())
         r.raise_for_status()  # exhausted retries -> raise last 429
-        return r.json()["choices"][0]["message"]["content"]
+        return LLMClient._content(r.json())
 
     def _stub(self, prompt: str) -> str:
         return (

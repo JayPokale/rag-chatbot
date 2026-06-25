@@ -30,9 +30,16 @@ def test_router_plural_rates():
 def test_insufficient_detects_decline():
     assert _looks_insufficient("The context provided does not mention tax rates in 2017.")
     assert _looks_insufficient("Based on the given context, it is not possible to determine the answer.")
+    # insufficiency phrasing (the "what is GST" non-answer that used to ship) -> caught
+    assert _looks_insufficient("The provided context is insufficient to define GST.")
+    assert _looks_insufficient("Insufficient information to answer this question.")
+    assert _looks_insufficient("The sources are inadequate to explain this.")
 
 
 def test_insufficient_ignores_legal_negative():
     assert not _looks_insufficient("Input tax credit is not available on motor vehicles.")
     assert not _looks_insufficient("To claim ITC, the registered person must possess a tax invoice.")
     assert not _looks_insufficient("")
+    # a substantive answer that happens to use "insufficient" about a legal concept
+    # must NOT be mistaken for a decline
+    assert not _looks_insufficient("A return filed with insufficient tax paid attracts interest under section 50.")

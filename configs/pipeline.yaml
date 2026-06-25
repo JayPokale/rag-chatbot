@@ -19,13 +19,15 @@ retrieval:
                             #   are multiplied by this AFTER reranking, so statute wins close
                             #   calls but a strongly-relevant case still beats irrelevant
                             #   statute. 1.0 = pure relevance; lower = stronger statute bias.
-  named_provision_fetch: false  # graph-fetch + prepend a named section/rule on the
-                               #   provision path. MEASURED NEGATIVE on this corpus
-                               #   (hit@k 0.889->0.833, recall unchanged 0.833): the
-                               #   provisions were already retrieved, so prepending their
-                               #   chapeau chunks just displaced the relevant sub-clauses.
-                               #   Kept dormant — may help a larger corpus with worse
-                               #   hybrid recall. Code: retrieval/core._merge_named_provisions.
+  named_provision_fetch: true   # graph-fetch a named/concept-mapped section/rule on the
+                               #   provision path. Now GAP-ONLY (retrieval/core
+                               #   ._merge_named_provisions): fetches a provision ONLY when it
+                               #   is ENTIRELY absent from the candidate pool (true recall gap,
+                               #   e.g. §7 for "definition of supply"). The earlier MEASURED-
+                               #   NEGATIVE result (hit@k 0.889->0.833) came from prepending
+                               #   chapeau chunks for ALREADY-retrieved provisions; the gap-only
+                               #   guard skips those, so it fills misses without displacing hits.
+                               #   Re-verify with `make eval` (Step 6).
   colbert: false            # ColBERT late-interaction rerank tier (bge-m3
                             #   multi-vector, computed on the fly). Default off
                             #   until eval-proven. No store change.
@@ -36,9 +38,11 @@ retrieval:
   hyde_variants: 1          # multi-HyDE: number of hypothetical passages per query.
                             #   1 = classic (one cached call); >1 adds temperature
                             #   variants for recall — N extra LLM calls, default 1.
-  hyde: true                # Hypothetical Document Embeddings: LLM writes a statute-
+  hyde: false               # Hypothetical Document Embeddings: LLM writes a statute-
                             #   style passage, embed it for the DENSE search (recall on
-                            #   paraphrased queries). 1 small-LLM call/query; falls back
+                            #   paraphrased queries). Costs a 70B call BEFORE every
+                            #   retrieval — pure latency on free-tier Groq. Off: bge-m3
+                            #   hybrid recall is strong without it. 1 small-LLM call/query; falls back
                             #   to the raw query when the LLM is down. Override per-env
                             #   with HYDE_ENABLED=false (e.g. while on a throttled tier).
   diversify_standard: true  # cap per-provision chunks on provision/procedural routes (6.O)
@@ -79,6 +83,12 @@ chunking:
 
 confidence:
   threshold: 0.45           # below → abstain (statute / primary index)
+  named_provision_floor: 0.7 # when the query NAMES a section/rule and the top hit is the
+                            #   EXACT match, floor confidence here. Terse statutory clauses
+                            #   (§9(5)≈§9(4)) score low on the cross-encoder even when we
+                            #   retrieved exactly the asked-for provision; without this floor
+                            #   the gate discards a correct grounded hit to the (sometimes
+                            #   wrong) general fallback. Code: llm.confidence.names_top_provision.
   reference_threshold: 0.30 # lower floor when the answer is LED by a case-law (reference
                             #   index) hit — case headnote prose scores lower on the
                             #   cross-encoder than statute that quotes the query verbatim,
@@ -91,17 +101,31 @@ confidence:
     or refine the question.
 
 orchestration:
-  web_enabled: false        # Tier-2 official-domain web tool. OFF by default: even when on
-                            #   it is a no-op until a search/fetch provider is registered via
-                            #   orchestration.web.set_provider(). When enabled + a provider is
-                            #   wired, a recency/fact query that retrieval can't answer is
+  web_enabled: true         # Tier-2 official-domain web tool. ON by default: a real provider
+                            #   (orchestration.providers.default_web_provider) is auto-wired on
+                            #   import, so a recency/fact query that retrieval can't answer is
                             #   looked up on official GST domains BEFORE the general fallback.
+                            #   Set GST_WEB_PROVIDER=off (or web_enabled:false) to disable.
   web_allowlist:            # results accepted ONLY from these domains (+ their subdomains)
     - cbic-gst.gov.in
     - gst.gov.in
     - cbic.gov.in
     - gstcouncil.gov.in
     - pib.gov.in
+  web_summary_model: qwen/qwen3.6-27b   # model that condenses a fetched official page into
+                                        #   the answer. Newer-gen 27B: stronger instruction-
+                                        #   following + document understanding than the 70B
+                                        #   primary for this extractive task, faster, lighter
+                                        #   on rate limits. Grounded legal answers stay on
+                                        #   primary (70B). Set to "primary" to unify.
+  web_summary_temperature: 0.1
+  web_summary_max_tokens: 600
+
+query:
+  normalize_enabled: true   # fix B: gated LLM spelling/grammar repair of a MESSY query
+                            #   before retrieval (typos defeat sparse + the section-anchor
+                            #   regex -> citation drift). GATED by a misspelled-keyword
+                            #   heuristic, so clean queries make NO extra LLM call.
 
 general_fallback:
   enabled: true             # when grounded retrieval ABSTAINS on a general/conceptual
@@ -116,7 +140,9 @@ general_fallback:
   max_tokens: 700
 
 debate:
-  enabled: true
+  enabled: false            # 3 extra 70B calls (defense/opposition/ruling) per trigger.
+                            #   Free-tier Groq 429 + this on a laptop = query stalls.
+                            #   Off for interactive use; flip on only for offline eval.
   trigger_on: [ambiguous, conflicting, high_value]
   rounds: 2
 
@@ -138,6 +164,12 @@ cache:
 
 generation:
   temperature: 0.1
+  # fix B: append a FENCED "ℹ General context" note (model's own knowledge) after a
+  # grounded answer, kept strictly separate from the cited claims. +1 small-model call on
+  # grounded provision/procedural answers only; drops the note if it leaks a section/rate.
+  general_supplement: true
+  supplement_temperature: 0.3
+  supplement_max_tokens: 220
   max_tokens: 768           # was 1200; trimmed to stay under the Groq free-tier
                             #   tokens-per-minute cap (a 1200-tok answer + long context
                             #   + the verifier pass blew TPM -> 429 -> stub). Enough for

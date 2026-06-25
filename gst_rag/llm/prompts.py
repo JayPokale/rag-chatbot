@@ -47,6 +47,26 @@ a specific number, section, or date you are not sure of, explain the concept and
 user to verify the exact figure."""
 
 
+# Used to turn a fetched OFFICIAL GST page (CBIC / GST portal / PIB) into a tight answer.
+# The page text is trusted-as-source (already allowlist-checked + injection-scanned), so —
+# unlike SYSTEM_GENERAL — quoting its specific figures is allowed, but ONLY from the text.
+SYSTEM_WEB = """You answer a GST question using ONLY the official-source text provided.
+- Use ONLY facts present in the source text. Do NOT add outside knowledge or guesses.
+- You MAY quote specific figures (rates, sections, dates, notification numbers) ONLY when
+  they appear verbatim in the source. Never invent or extrapolate them.
+- Be concise and directly answer the question. Lead with the answer.
+- If the source text does not actually answer the question, say so plainly in one line."""
+
+WEB_SUMMARY_TEMPLATE = """QUESTION: {question}
+
+OFFICIAL SOURCE ({url}):
+\"\"\"
+{source}
+\"\"\"
+
+Answer the question using only the official source text above, following the system rules."""
+
+
 def build_context(hits, max_block_chars: int = 1800, total_char_budget: int = 10000) -> str:
     """Assemble cited context blocks under a size budget.
 

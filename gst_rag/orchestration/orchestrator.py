@@ -7,8 +7,11 @@ from __future__ import annotations
 import re
 from typing import Callable, Optional
 
+from ..logging_utils import get_logger
 from ..schema import Answer
 from .web import WebResult, search_official, web_enabled
+
+log = get_logger("orchestration.orchestrator")
 
 # Cues that the query wants a CURRENT or SPECIFIC fact (latest amendment, a notification, a
 # rate, a due date) — the kind an official-source lookup helps with. A conceptual "what is
@@ -26,15 +29,46 @@ _WEB_BANNER = (
 )
 
 
+def _names_provision(qa) -> bool:
+    """True when the query cites a specific section/rule/form/notification. In the FALLBACK
+    path (retrieval already failed to ground it), a named provision the corpus lacks — e.g.
+    'Rule 14A' (a 2025 addition not in the index) — is a strong signal to check the official
+    site, even without a recency cue word like 'latest'."""
+    return bool(
+        getattr(qa, "sections", None) or getattr(qa, "rules", None)
+        or getattr(qa, "notifications", None)
+    )
+
+
 def wants_fresh_facts(qa) -> bool:
-    """True when the query seeks a current/specific fact the official web can supply."""
-    return bool(_FACT_CUE.search(getattr(qa, "raw", "") or ""))
+    """True when the query seeks a current/specific fact the official web can supply: an
+    explicit recency cue, OR a named provision that grounded retrieval couldn't answer."""
+    return bool(_FACT_CUE.search(getattr(qa, "raw", "") or "")) or _names_provision(qa)
+
+
+def _is_stub(text: str) -> bool:
+    return text.lstrip().startswith("[STUB ANSWER")
 
 
 def _answer_from_web(query: str, qa, wr: WebResult, confidence: float) -> Answer:
-    """Build a labelled, attributed Answer from an official-source fetch. The text is
-    already allowlist-checked + injection-scanned by the web tool."""
-    body = (wr.text or "").strip()[:1500]
+    """Build a labelled, attributed Answer from an official-source fetch. The page text is
+    already allowlist-checked + injection-scanned by the web tool; here we LLM-summarise it
+    into a tight answer (the raw page is noisy), falling back to the raw snippet when no
+    live LLM is configured."""
+    question = getattr(qa, "raw", None) or query
+    raw = (wr.text or "").strip()
+    body = raw
+    try:
+        from ..llm.generate import web_summarize
+
+        summary = web_summarize(question, raw, wr.url)
+        if summary and not _is_stub(summary):
+            body = summary.strip()
+        else:
+            body = raw[:1500]                       # no live LLM -> show the raw snippet
+    except Exception as e:                          # summariser must never break the answer
+        log.warning("web summarise failed (%s); using raw snippet", e)
+        body = raw[:1500]
     text = f"{_WEB_BANNER}{body}\n\nSource: {wr.url} (retrieved {wr.fetched_at})"
     return Answer(
         query=query, route="web", text=text,

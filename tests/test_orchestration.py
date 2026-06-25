@@ -46,14 +46,21 @@ def test_is_official_rejects_openweb_and_lookalikes():
     assert not is_official("https://gst.gov.in.evil.com/phish")   # suffix-spoof rejected
 
 
-# --- web tool is a safe no-op by default ---
+# --- web tool: ON by default, but provider-gated ---
 
-def test_search_disabled_by_default():
-    set_provider(lambda q, allow: WebResult("x", "https://gst.gov.in/x", "t"))
+def test_search_enabled_by_default_with_provider():
+    # Real config: web_enabled is true. With a provider wired, an official result flows.
+    set_provider(lambda q, allow: WebResult("portal", "https://gst.gov.in/x", "2026-06-23"))
     try:
-        assert search_official("anything") is None        # web_enabled False -> None
+        r = search_official("anything")
+        assert r is not None and "portal" in r.text
     finally:
         set_provider(None)
+
+
+def test_search_no_provider_is_noop():
+    # conftest clears the provider -> search is a safe no-op even though web is enabled.
+    assert search_official("anything") is None
 
 
 def test_search_official_when_enabled(monkeypatch):
@@ -83,14 +90,16 @@ def test_wants_fresh_facts():
     assert not wants_fresh_facts(_QA("what is input tax credit"))
 
 
-def test_orchestrate_web_off_is_general_parity():
-    # default (web off) -> orchestrate_fallback == general_fn
+def test_orchestrate_web_off_is_general_parity(monkeypatch):
+    # web explicitly off -> orchestrate_fallback == general_fn (no web tier)
+    monkeypatch.setattr("gst_rag.orchestration.web.get_settings", lambda: _Cfg(web=False))
     a = orchestrate_fallback("latest rate?", _QA("latest rate?"), "rate", 0.2, general_fn=_gen)
     assert a.route == "general" and a.text == "GEN"
 
 
 def test_orchestrate_web_on_fact_uses_web(monkeypatch):
     monkeypatch.setattr("gst_rag.orchestration.web.get_settings", lambda: _Cfg(web=True))
+    monkeypatch.setattr("gst_rag.llm.generate.web_summarize", lambda q, src, url: src)  # echo source
     set_provider(lambda q, allow: WebResult("portal says X", "https://gst.gov.in/x", "2026-06-23"))
     try:
         a = orchestrate_fallback("latest GST rate?", _QA("latest GST rate?"), "rate", 0.2, general_fn=_gen)
@@ -114,3 +123,130 @@ def test_orchestrate_web_on_but_provider_none_is_general(monkeypatch):
     set_provider(None)                                     # enabled but no provider wired
     a = orchestrate_fallback("latest rate?", _QA("latest rate?"), "rate", 0.2, general_fn=_gen)
     assert a.route == "general"                            # no provider -> general
+
+
+def test_orchestrate_web_answer_is_summarised(monkeypatch):
+    # When a live LLM is present, the web answer is the summary, not the raw page dump.
+    monkeypatch.setattr("gst_rag.orchestration.web.get_settings", lambda: _Cfg(web=True))
+    monkeypatch.setattr(
+        "gst_rag.llm.generate.web_summarize",
+        lambda q, src, url: "Rate is 18% per the portal.",
+    )
+    set_provider(lambda q, allow: WebResult("noisy raw page ... 18% ...", "https://gst.gov.in/x", "2026-06-23"))
+    try:
+        a = orchestrate_fallback("latest GST rate?", _QA("latest GST rate?"), "rate", 0.2, general_fn=_gen)
+        assert a.route == "web" and "Rate is 18% per the portal." in a.text
+        assert "noisy raw page" not in a.text             # raw replaced by summary
+    finally:
+        set_provider(None)
+
+
+# --- default provider: offline-safe, allowlist-filtering HTTP backend ---
+
+from gst_rag.orchestration.providers import _unwrap, default_web_provider
+
+
+def test_unwrap_resolves_ddg_redirect():
+    href = "//duckduckgo.com/l/?uddg=https%3A%2F%2Fcbic-gst.gov.in%2Fnotif&rut=x"
+    assert _unwrap(href) == "https://cbic-gst.gov.in/notif"
+
+
+def test_unwrap_passthrough_direct_url():
+    assert _unwrap("https://gst.gov.in/help") == "https://gst.gov.in/help"
+
+
+def test_default_provider_none_on_network_error(monkeypatch):
+    import gst_rag.orchestration.providers as prov
+
+    def boom(query, allow):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(prov, "_search", boom)
+    assert default_web_provider("q", OFFICIAL_DOMAINS_DEFAULT) is None   # never raises
+
+
+def test_default_provider_returns_official_result(monkeypatch):
+    import gst_rag.orchestration.providers as prov
+
+    monkeypatch.setattr(prov, "_search", lambda q, allow: "https://cbic-gst.gov.in/n")
+    monkeypatch.setattr(prov, "_fetch_text", lambda url: ("notification text", "https://cbic-gst.gov.in/n"))
+    r = default_web_provider("latest notification", OFFICIAL_DOMAINS_DEFAULT)
+    assert r is not None and r.url.endswith("/n") and "notification text" in r.text
+
+
+def test_default_provider_drops_offsite_redirect(monkeypatch):
+    import gst_rag.orchestration.providers as prov
+
+    # search returns an official url but a redirect lands off-allowlist -> dropped
+    monkeypatch.setattr(prov, "_search", lambda q, allow: "https://gst.gov.in/x")
+    monkeypatch.setattr(prov, "_fetch_text", lambda url: ("blog", "https://cleartax.in/blog"))
+    assert default_web_provider("q", OFFICIAL_DOMAINS_DEFAULT) is None
+
+
+# --- web-summary model selection ---
+
+def test_model_id_resolves_alias_and_literal(monkeypatch):
+    from gst_rag.llm.client import LLMClient
+
+    monkeypatch.delenv("COEFT_API_KEY", raising=False)     # COEFT lock off for this test
+    monkeypatch.delenv("GST_SINGLE_MODEL", raising=False)   # unlocked per-task resolution
+    c = LLMClient()
+    assert c._model_id("qwen36") == "qwen/qwen3.6-27b"      # alias -> id
+    assert c._model_id("qwen/qwen3.6-27b") == "qwen/qwen3.6-27b"  # literal passthrough
+    assert c._model_id("primary") == c.model_primary
+
+
+def test_single_model_lock_forces_every_task(monkeypatch):
+    from gst_rag.llm.client import LLMClient
+
+    monkeypatch.delenv("COEFT_API_KEY", raising=False)     # exercise GST_SINGLE_MODEL lock
+    monkeypatch.setenv("GST_SINGLE_MODEL", "qwen/qwen3.6-27b")
+    c = LLMClient()
+    for task in ("primary", "small", "qwen36", "llama-3.3-70b-versatile"):
+        assert c._model_id(task) == "qwen/qwen3.6-27b"      # lock overrides all
+    # reasoning model -> reasoning_effort="none" auto-applied (no CoT, no empty answer)
+    assert c._reff("qwen/qwen3.6-27b") == "none"
+    assert c._reff("llama-3.3-70b-versatile") is None          # never sent to llama
+
+
+def test_coeft_is_sole_provider_and_parses_textcontent(monkeypatch):
+    from gst_rag.llm.client import COEFT_BASE, LLMClient
+
+    monkeypatch.setenv("COEFT_API_KEY", "gwk_test")
+    monkeypatch.setenv("COEFT_MODEL", "gemma-4-31b")
+    c = LLMClient()
+    assert c.base_url == COEFT_BASE
+    assert c.single_model == "gemma-4-31b"       # every task locked onto the one model
+    assert c._verify is False                     # self-signed cert
+    assert c._fallbacks == []                      # SOLE provider, no Groq/OpenRouter fallback
+    assert c._model_id("primary") == "gemma-4-31b" and c._model_id("qwen36") == "gemma-4-31b"
+    # non-standard response field: textContent used when content is null
+    assert LLMClient._content({"choices": [{"message": {"content": None, "textContent": "hi"}}]}) == "hi"
+    assert LLMClient._content({"choices": [{"message": {"content": "std"}}]}) == "std"
+
+
+def test_web_summarize_uses_configured_model(monkeypatch):
+    import gst_rag.llm.generate as gen
+
+    captured = {}
+
+    class _FakeLLM:
+        def complete(self, prompt, system=None, model="primary", **kw):
+            captured["model"] = model
+            captured["kw"] = kw
+            return "summary <think>scratch</think>"
+
+    monkeypatch.setattr(gen, "get_llm", lambda: _FakeLLM())
+    out = gen.web_summarize("q", "official source text", "https://gst.gov.in/x")
+    assert out == "summary"                                  # <think> block stripped
+    assert captured["model"] == "qwen/qwen3.6-27b"          # config default, not 70B primary
+    # reasoning suppression is now the client's job (reasoning_effort=none), not a
+    # per-call kwarg, so web_summarize must NOT pass a reasoning_format.
+    assert "reasoning_format" not in captured["kw"]
+
+
+def test_strip_think_handles_tagged_and_unclosed():
+    from gst_rag.llm.generate import _strip_think
+    assert _strip_think("<think>plan</think>\n\nThe answer is 18%.") == "The answer is 18%."
+    assert _strip_think("noise <think>cut to end (budget)") == "noise"   # unclosed
+    assert _strip_think("plain answer") == "plain answer"

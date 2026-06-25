@@ -21,8 +21,18 @@ log = get_logger("reranker")
 # A query that names a section/rule ("conditions under section 16", "u/s 17(5)")
 # should rank the *actual* §16 text above chunks that merely cross-reference it
 # (e.g. the §20 ISD clause "...subject to the same conditions as ... section 16").
-_SEC_Q = re.compile(r"\b(?:section|sec\.?|u/s)\s*(\d+[A-Z]?)", re.I)
-_RULE_Q = re.compile(r"\brule\s*(\d+[A-Z]?)", re.I)
+# Capture the SUBSECTION too ("section 9(5)" -> "9(5)", "u/s 17(5)" -> "17(5)"). The old
+# regex stopped at the section number, so "section 9(5)" boosted §9(3)/(4)/(5) equally and
+# the cross-encoder's sub-order (which favours phrase overlap) could keep §9(4) over the
+# asked-for §9(5). The breadcrumb path is section-level ("Chapter III > Section 9"); the
+# subsection marker ("(5)") leads the chunk text, so match it there for an EXACT lift.
+# Typo-tolerant "section" word (fix A) — mirrors understanding._SECW so a misspelled
+# section ref ("secton 17(5)") still drives the rerank boost. High-precision: "sec" + a
+# listed suffix + number, so "second"/"sector"/"secure" can't false-match.
+_SECW = r"(?:u/s\.?|sec(?:tions?|toins?|itons?|tons?|tins?)?\.?)"
+_SEC_Q = re.compile(rf"\b{_SECW}\s*(\d+[A-Z]?(?:\([0-9a-z]+\))*)", re.I)
+_RULE_Q = re.compile(r"\brule\s*(\d+[A-Z]?(?:\([0-9a-z]+\))*)", re.I)
+_SPLIT_REF = re.compile(r"(\d+[A-Z]?)(\(.+\))?$")
 
 
 def _query_refs(query: str) -> tuple[set[str], set[str]]:
@@ -31,13 +41,30 @@ def _query_refs(query: str) -> tuple[set[str], set[str]]:
     return secs, rules
 
 
-def _matches_ref(chunk, secs: set[str], rules: set[str]) -> bool:
+def _ref_level(chunk, secs: set[str], rules: set[str]) -> int:
+    """How well a chunk matches a query's section/rule refs.
+    2 = exact (section matches AND, if a subsection was asked, the chunk text leads with it,
+        or no subsection was asked); 1 = right section/rule but a different subsection;
+    0 = no match. Lets an exact §9(5) out-rank a sibling §9(4) under the same boost pass."""
     path = chunk.parent_section_path or ""
-    if any(re.search(rf"\bSection {re.escape(n)}\b", path) for n in secs):
-        return True
-    if any(re.search(rf"\bRule {re.escape(n)}\b", path) for n in rules):
-        return True
-    return False
+    # Chunk text leads with a breadcrumb ("[Chapter III > Section 9] (5) ...") — strip it so
+    # the subsection marker "(5)" is at the front and startswith() can identify the EXACT
+    # sub-clause (§9(5) vs its near-identical sibling §9(4)).
+    text = re.sub(r"^\s*\[[^\]]*\]\s*", "", (chunk.text or "").lstrip())
+    best = 0
+    for kind, refs in (("Section", secs), ("Rule", rules)):
+        for r in refs:
+            m = _SPLIT_REF.match(r)
+            if not m:
+                continue
+            base, sub = m.group(1), m.group(2)
+            if not re.search(rf"\b{kind} {re.escape(base)}\b", path):
+                continue
+            if sub and not text.startswith(sub):
+                best = max(best, 1)          # correct section, a DIFFERENT subsection asked
+            else:
+                best = max(best, 2)          # exact subsection, or section-level ref
+    return best
 
 
 @lru_cache
@@ -107,10 +134,18 @@ def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) ->
     secs, rules = _query_refs(query)
     if (secs or rules) and rescored:
         vals = [h.score for h in rescored]
-        spread = (max(vals) - min(vals)) or 1.0
+        lo, hi = min(vals), max(vals)
+        spread = (hi - lo) or 1.0
         for h in rescored:
-            if _matches_ref(h.chunk, secs, rules):
-                h.score += spread
+            lvl = _ref_level(h.chunk, secs, rules)
+            if lvl == 2:
+                # Exact section/subsection citation = high-precision intent — DOMINATE every
+                # non-exact chunk (pin above the pool), keeping raw order among multiple exacts.
+                # A spread-relative nudge is too weak when near-duplicate siblings (§9(4)≈§9(5))
+                # compress the cross-encoder scores, letting the wrong subsection win.
+                h.score = hi + spread + (h.score - lo)
+            elif lvl == 1:                   # right section but a DIFFERENT subsection asked
+                h.score += spread * 0.15     # small nudge only; must stay below the exact match
 
     # Authority+recency boost: act > rule > notification > circular > faq.
     # Nudge is intentionally SMALLER than the section boost so an exact section
