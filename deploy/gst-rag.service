@@ -1,0 +1,35 @@
+# systemd unit for the GST RAG API. Keeps uvicorn running across logout/reboot
+# and auto-restarts on crash. Embedded Qdrant is single-writer, so run EXACTLY
+# one instance — do not add --reload, do not scale replicas.
+#
+# Install (system-wide, needs sudo):
+#   sudo cp deploy/gst-rag.service /etc/systemd/system/gst-rag.service
+#   # edit User=, WorkingDirectory=, paths below to match the server
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now gst-rag
+#   sudo systemctl status gst-rag
+#
+# No sudo? Use a --user unit instead:
+#   mkdir -p ~/.config/systemd/user && cp deploy/gst-rag.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now gst-rag
+#   loginctl enable-linger $USER   # so it keeps running after you log out
+
+[Unit]
+Description=GST RAG API (FastAPI + embedded Qdrant)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sobhan
+WorkingDirectory=/home/sobhan/jay_pokale/rag-chatbot
+# EnvironmentFile loads your gitignored secrets — the file must exist on the server.
+EnvironmentFile=/home/sobhan/jay_pokale/rag-chatbot/.env
+ExecStart=/home/sobhan/jay_pokale/rag-chatbot/.venv/bin/uvicorn gst_rag.api.main:app --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=3
+# give model loading time before systemd calls it dead
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target
