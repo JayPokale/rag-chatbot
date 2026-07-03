@@ -19,8 +19,12 @@ npm-debug.log*
 # graphify outputs (local knowledge graph, not for repo)
 graphify-out/
 
-# in-project Qdrant persistent vectors
-qdrant_data/
+# in-project Qdrant statute index: the BUILT index is committed on purpose so it
+# auto-syncs to the server via git pull (raw source PDFs stay out — see data/raw above).
+# Never commit the lock / WAL sidecars.
+qdrant_data/.lock
+qdrant_data/**/*.sqlite-wal
+qdrant_data/**/*.sqlite-shm
 .pip-tmp/
 
 # ingestion/runtime caches (regenerated locally, not for repo)

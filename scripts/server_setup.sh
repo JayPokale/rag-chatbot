@@ -24,10 +24,14 @@ fi
 # shellcheck disable=SC1091
 source .venv/bin/activate
 python -m pip install --upgrade pip wheel >/dev/null
-echo "==> installing pinned deps (requirements.lock)"
-pip install -r requirements.lock
-echo "==> installing ML extras (torch/transformers — big, be patient)"
+# Mirrors scripts/serve_demo.sh — the proven install path. Unpinned requirements.txt
+# (NOT the 3.14-only requirements.lock) so it runs on the node's base python3.
+echo "==> installing core deps (requirements.txt)"
+pip install -r requirements.txt
+echo "==> installing ML extras (transformers etc — big, be patient)"
 pip install -r requirements-ml.txt
+echo "==> installing torch (CUDA 12.4 build)"
+pip install torch --index-url https://download.pytorch.org/whl/cu124
 echo "==> installing project (editable)"
 pip install -e .
 
