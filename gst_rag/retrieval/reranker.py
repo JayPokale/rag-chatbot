@@ -41,12 +41,36 @@ def _query_refs(query: str) -> tuple[set[str], set[str]]:
     return secs, rules
 
 
-def _ref_level(chunk, secs: set[str], rules: set[str]) -> int:
+_QUERY_ACT = re.compile(r"\b(igst|integrated goods|utgst|union territory goods|"
+                        r"compensation cess|compensation to states)\b", re.I)
+
+
+def _query_act(query: str) -> str:
+    """Which Act the query targets. CGST is the default — an unqualified 'section 12'
+    means CGST §12, never IGST §12 (the compendium holds both and they used to collide)."""
+    m = _QUERY_ACT.search(query or "")
+    if not m:
+        return ""
+    tok = m.group(1).lower()
+    if tok.startswith(("igst", "integrated")):
+        return "igst:"
+    if tok.startswith(("utgst", "union")):
+        return "utgst:"
+    return "comp:"
+
+
+def _ref_level(chunk, secs: set[str], rules: set[str], act: str = "") -> int:
     """How well a chunk matches a query's section/rule refs.
     2 = exact (section matches AND, if a subsection was asked, the chunk text leads with it,
         or no subsection was asked); 1 = right section/rule but a different subsection;
-    0 = no match. Lets an exact §9(5) out-rank a sibling §9(4) under the same boost pass."""
+    0 = no match. Lets an exact §9(5) out-rank a sibling §9(4) under the same boost pass.
+    `act` is the query's target Act namespace ('' = CGST): a chunk from a DIFFERENT Act
+    never gets the exact-match boost — 'time of supply section 12' must lift CGST §12,
+    not IGST §12 (place of supply)."""
+    from ..graph import act_ns
     path = chunk.parent_section_path or ""
+    if act_ns(path) != act:
+        return 0
     # Chunk text leads with a breadcrumb ("[Chapter III > Section 9] (5) ...") — strip it so
     # the subsection marker "(5)" is at the front and startswith() can identify the EXACT
     # sub-clause (§9(5) vs its near-identical sibling §9(4)).
@@ -132,12 +156,13 @@ def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) ->
     # spread), so the cited provision out-ranks chunks that only reference it. Done
     # before the top_n trim so a strong match buried mid-pool still surfaces.
     secs, rules = _query_refs(query)
+    act = _query_act(query)
     if (secs or rules) and rescored:
         vals = [h.score for h in rescored]
         lo, hi = min(vals), max(vals)
         spread = (hi - lo) or 1.0
         for h in rescored:
-            lvl = _ref_level(h.chunk, secs, rules)
+            lvl = _ref_level(h.chunk, secs, rules, act)
             if lvl == 2:
                 # Exact section/subsection citation = high-precision intent — DOMINATE every
                 # non-exact chunk (pin above the pool), keeping raw order among multiple exacts.
@@ -214,6 +239,7 @@ def rerank_batched(
                 for h, sc in zip(pool, scores)
             ]
             secs, rules = _query_refs(q)
+            act = _query_act(q)
             if (secs or rules) and rescored:
                 # mirror the serial rerank section-boost (was a NameError on _matches_ref,
                 # which silently forced the serial fallback on every named multi_hop query):
@@ -223,7 +249,7 @@ def rerank_batched(
                 lo, hi = min(vals), max(vals)
                 spread = (hi - lo) or 1.0
                 for h in rescored:
-                    lvl = _ref_level(h.chunk, secs, rules)
+                    lvl = _ref_level(h.chunk, secs, rules, act)
                     if lvl == 2:
                         h.score = hi + spread + (h.score - lo)
                     elif lvl == 1:

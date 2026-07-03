@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Server-side ingest for NEW documents — safe for the full-home-disk host.
+#
+# The server's $HOME is ~100% full, so the index is BUILT in /dev/shm (RAM) and only
+# the finished result is copied back to the repo (needs ~100-200MB free in $HOME,
+# which exists; building in-place would also fight the running uvicorn for the
+# single-writer embedded Qdrant lock).
+#
+# Usage (on a COMPUTE node, inside the repo, venv prepared by serve_ram.sh):
+#   1. put the new PDFs/.md files under data/raw/
+#   2. Ctrl-C the running serve_demo/serve_ram session (single-writer lock)
+#   3. bash scripts/server_ingest.sh          # FRESH=1 to rebuild from scratch
+#   4. bash scripts/serve_ram.sh              # restart serving (re-copies index to RAM)
+#
+# !! FRESH=1 is REQUIRED the first time after a chunker/splitter code change (e.g. the
+#    amendment-marker + Act-namespace fixes of 2026-07-03): old chunks were built with
+#    the buggy anchors and an incremental run would keep them. Afterwards, incremental
+#    runs (no flag) are fine for merely ADDING documents.
+#
+# NOTE on git: qdrant_data/ is tracked in git for auto-sync. After a server-side
+# ingest the server's index is NEWER than the repo's — either commit+push it from
+# here (recommended, keeps laptop/server in sync) or expect the next `git pull` to
+# conflict on qdrant_data (resolve with `git checkout --ours qdrant_data`).
+set -uo pipefail
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+case "$(hostname -s)" in
+  *login*) echo "ERROR: on a login node. srun onto a compute node first."; exit 1 ;;
+esac
+
+if pgrep -f "uvicorn gst_rag.api" >/dev/null 2>&1; then
+  echo "ERROR: uvicorn is running — embedded Qdrant is single-writer. Stop serving first."
+  exit 1
+fi
+
+# venv: repo .venv if present, else the RAM venv from serve_ram.sh
+if [ -x .venv/bin/python ]; then
+  source .venv/bin/activate
+elif [ -x /dev/shm/venv/bin/python ]; then
+  source /dev/shm/venv/bin/activate
+else
+  echo "ERROR: no venv. Run scripts/serve_ram.sh once first (it builds /dev/shm/venv)."
+  exit 1
+fi
+
+# model cache + all scratch in RAM (home is full)
+export HF_HOME="${HF_HOME:-/dev/shm/hf_cache}"
+export XDG_CACHE_HOME=/dev/shm/xdg TMPDIR=/dev/shm/tmp
+mkdir -p "$HF_HOME" "$TMPDIR"
+
+# GPU: a prior serve_demo session exports CUDA_VISIBLE_DEVICES="" in this shell (serving
+# runs CPU) — that would silently force the A100 ingest onto CPU. Re-enable the GPU here.
+if [ -z "${CUDA_VISIBLE_DEVICES:-x}" ]; then
+  unset CUDA_VISIBLE_DEVICES
+fi
+if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
+  export EMBED_BATCH_SIZE="${EMBED_BATCH_SIZE:-128}"   # A100: big batches, big speed
+  echo "==> GPU detected: $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)  (EMBED_BATCH_SIZE=$EMBED_BATCH_SIZE)"
+else
+  echo "==> no GPU visible — embedding on CPU (slower but fine)"
+fi
+
+# Build target: RAM. Seed it with the existing index so ingest is INCREMENTAL
+# (only new/changed docs embed); FRESH=1 rebuilds everything.
+export QDRANT_PATH=/dev/shm/qdrant_ingest
+rm -rf "$QDRANT_PATH"
+if [ "${FRESH:-0}" != "1" ] && [ -d qdrant_data ]; then
+  echo "==> seeding RAM index from repo qdrant_data (incremental ingest)"
+  cp -r qdrant_data "$QDRANT_PATH"
+fi
+unset QDRANT_URL
+
+echo "==> ingesting data/raw into $QDRANT_PATH ..."
+if [ "${FRESH:-0}" = "1" ]; then
+  python scripts/ingest.py --no-resume || { echo "INGEST FAILED"; exit 1; }
+else
+  python scripts/ingest.py || { echo "INGEST FAILED"; exit 1; }
+fi
+
+echo "==> coverage check"
+python scripts/check_corpus_coverage.py || echo "(coverage gaps above — check missing sources)"
+
+# copy the finished index back to the repo (atomic-ish: build alongside, then swap)
+echo "==> installing index into repo qdrant_data/"
+rm -rf qdrant_data.new
+cp -r "$QDRANT_PATH" qdrant_data.new
+rm -f qdrant_data.new/.lock
+rm -rf qdrant_data.old
+[ -d qdrant_data ] && mv qdrant_data qdrant_data.old
+mv qdrant_data.new qdrant_data
+
+chunks=$(env -u QDRANT_PATH -u QDRANT_URL python -c \
+  "from gst_rag.vectorstore import get_store; print(get_store().count())" 2>/dev/null | tail -1)
+echo "==> done. indexed_chunks=$chunks  (previous index kept at qdrant_data.old)"
+echo "    restart serving:  bash scripts/serve_ram.sh"
+echo "    sync to git:      git add qdrant_data && git commit -m 'reingest: <what changed>' && git push"

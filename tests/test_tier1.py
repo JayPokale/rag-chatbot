@@ -81,13 +81,16 @@ def test_prune_never_empties(monkeypatch):
     assert len(cites) == 1                                   # both unsupported -> keep best, not zero
 
 
-def test_no_marker_fallback_is_single_source(monkeypatch):
+def test_no_marker_fallback_requires_overlap(monkeypatch):
     monkeypatch.setattr("gst_rag.citations.resolver.get_settings",
                         lambda: _Cfg(prune=True, min_shared=3))
     ans = "GST is a destination-based consumption tax."      # no [n] markers
+    # unrelated top hit -> NO citation attached (was the "what is GST → DRC-03" bug)
     hits = [_hit(0.9, i, text="some text") for i in range(3)]
-    cites = resolve_citations(ans, hits)
-    assert len(cites) == 1                                   # was top-3; now top-1
+    assert resolve_citations(ans, hits) == []
+    # related top hit (shares >= min_shared 4-letter content words) -> single source kept
+    rel = [_hit(0.9, 0, text="the destination-based consumption tax on supply")]
+    assert len(resolve_citations(ans, rel)) == 1
 
 
 # --- prompt is answer-first + citation-disciplined ---

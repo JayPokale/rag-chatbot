@@ -4,11 +4,12 @@ retrieval:
   hybrid_top_k: 60          # candidates from BM25 ⊕ dense (wider net: paraphrased
                             #   queries e.g. "ITC on motor vehicles" must pull §17(5)
                             #   into the pool for the cross-encoder to surface it)
-  rerank_candidates: 12     # of the fused pool, cross-encode this many. Lower = faster
-                            #   CPU rerank (the main query latency on a small GPU): 20->12
-                            #   roughly halves cross-encode time; RRF already orders the
-                            #   pool well so the top_n cut stays well-supplied.
-  rerank_top_n: 6           # kept after cross-encoder
+  rerank_candidates: 24     # of the fused pool, cross-encode this many. Widened 12->24
+                            #   (accuracy > latency, per the production brief): the RRF
+                            #   pool's rank 13-24 held the gold chunk on paraphrased
+                            #   queries, and the cross-encoder is the component that can
+                            #   surface it. CPU cost ~2x; still the right trade.
+  rerank_top_n: 8           # kept after cross-encoder (context trim caps what generation sees)
   dense_weight: 0.6         # weighted RRF (active)
   sparse_weight: 0.4
   small_to_big: true        # search small chunks, feed parent sections
@@ -97,8 +98,10 @@ confidence:
                             #   Set == threshold to disable the relaxation.
   spread_min: 0.05          # top1-top2 score gap floor
   abstain_message: >
-    Insufficient authoritative source found. Please consult a GST professional
-    or refine the question.
+    The requested information is not present in the indexed document collection.
+    I could not ground an answer in the ingested GST corpus after exhaustive
+    retrieval, so I won't answer from memory. Please consult the CBIC portal or
+    a GST professional, or refine the question.
 
 orchestration:
   web_enabled: true         # Tier-2 official-domain web tool. ON by default: a real provider
@@ -128,14 +131,14 @@ query:
                             #   heuristic, so clean queries make NO extra LLM call.
 
 general_fallback:
-  enabled: true             # when grounded retrieval ABSTAINS on a general/conceptual
-                            #   question (e.g. "what is GST", "how to pay tax", "what is
-                            #   RCM"), answer from general GST knowledge in plain language
-                            #   — clearly labelled, no citations — instead of a hard
-                            #   "insufficient source". Makes the bot behave like an
-                            #   assistant, not a bare retrieval system. Rate + computation
-                            #   routes are NOT affected (they abstain earlier and must stay
-                            #   exact). No-op when no live LLM (falls back to abstain).
+  enabled: false            # HARD OFF (production brief, docs/analysis_report.md RC-2):
+                            #   the corpus is the ONLY source of legal claims. When
+                            #   retrieval can't ground an answer after the corrective
+                            #   loop, the reply states plainly that the information is
+                            #   not present in the indexed document collection — it must
+                            #   NEVER be answered from the model's internal knowledge.
+                            #   (The official-domain web tier remains: it quotes a fetched
+                            #   official page, clearly labelled — not model memory.)
   temperature: 0.3          # slightly warmer than grounded (0.1) for natural language
   max_tokens: 700
 
@@ -164,17 +167,11 @@ cache:
 
 generation:
   temperature: 0.1
-  # blend_mode: produce ONE answer that weaves the official sources with the model's own
-  # general GST knowledge (instead of a strict cited block + a separate fenced supplement).
-  # Specific facts (section/rate/date/form) must still be cited from context and ARE verified
-  # (the verifier runs specifics-only); general framing flows as uncited prose. When on, the
-  # general_supplement step below is skipped (the blend already merges own-knowledge).
-  blend_mode: true
-  # fix B: append a FENCED "ℹ General context" note (model's own knowledge) after a
-  # grounded answer, kept strictly separate from the cited claims. +1 small-model call on
-  # grounded provision/procedural answers only; drops the note if it leaks a section/rate.
-  # IGNORED while blend_mode is on (kept for the non-blend fallback path).
-  general_supplement: true
+  # blend_mode: OFF (RC-2). Weaving model-knowledge prose into the cited answer violates
+  # the corpus-only grounding contract; generation now uses the strict context-only system.
+  blend_mode: false
+  # general_supplement: OFF (RC-2). No model-knowledge notes appended to grounded answers.
+  general_supplement: false
   supplement_temperature: 0.3
   supplement_max_tokens: 220
   max_tokens: 768           # was 1200; trimmed to stay under the Groq free-tier

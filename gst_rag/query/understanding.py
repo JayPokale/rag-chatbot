@@ -122,6 +122,23 @@ _CONCEPT_PROVISION: list[tuple[re.Pattern, str | None, str | None]] = [
     (re.compile(r"\breverse charge (?:mechanism)?\b(?![^.]*e-?commerce)", re.I), "9(3)", None),
     (re.compile(r"\b(annual return[^.]*late fee|gstr[-\s]?9c?[^.]*late fee|late fee[^.]*gstr[-\s]?9)\b", re.I), "47", "80"),
     (re.compile(r"\binterest\s+on\s+(?:late|delayed)\s+payment\b", re.I), "50", None),
+    # Anchors added from the 68-question batch failure set (RC-7, docs/analysis_report.md).
+    # §7 re-enabled: check_corpus_coverage now shows s7 present in store + graph.
+    (re.compile(r"\b(definition of supply|supply definition|what is (a )?supply|scope of supply|meaning of supply)\b", re.I), "7", None),
+    (re.compile(r"\btime of supply\b[^.]*\bgoods\b", re.I), "12", None),
+    (re.compile(r"\btime of supply\b[^.]*\bservices\b", re.I), "13", None),
+    (re.compile(r"\btime of supply\b(?![^.]*\b(goods|services)\b)", re.I), "12", None),
+    (re.compile(r"\bsummary assessment\b", re.I), "64", None),
+    (re.compile(r"\bscrutiny of returns?\b", re.I), "61", None),
+    (re.compile(r"\b(e[-\s]?commerce|electronic commerce)\b", re.I), "52", None),
+    (re.compile(r"\b(annual return|gstr[-\s]?0*9c?\b)", re.I), "44", "80"),
+    (re.compile(r"\bgstr[-\s]?0*3b\b", re.I), "39", "61"),
+    # DRC-01/02/07/08 demand notices → Rule 142. DRC-03 deliberately excluded: "how to
+    # pay via DRC-03" must keep its procedural route (a named rule suppresses it).
+    (re.compile(r"\b(drc[-\s]?0*(?:1[ab]?|2|7|8)\b|demand and recovery (form|series)|show[-\s]?cause notice)\b", re.I), None, "142"),
+    (re.compile(r"\b(arn\b|acknowledg[e]?ment reference number)\b", re.I), "25", "8"),
+    # NOTE: no place-of-supply anchor — that's IGST §10/§12, and provision keys are not
+    # namespaced by Act, so anchoring would boost CGST §10 (composition) instead.
 ]
 
 

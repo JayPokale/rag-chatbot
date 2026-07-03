@@ -24,11 +24,26 @@ from .tokenize import count_tokens, effective_max_tokens
 # A real section heading has a distinct signature: <optional * marker> Section <N>.
 # <Capitalised Title>. The trailing period + capitalised title rejects the false
 # anchors that wreck retrieval (line-wrapped cross-references, footnotes).
-_SECTION = re.compile(r"^[ \t*]*(?:Section|Sec\.?)\s+(\d+[A-Z]?)\.\s+[A-Z]", re.M)
+#
+# AMENDMENT-MARKER TOLERANCE (RC-1, docs/analysis_report.md): amended/inserted provisions
+# in the bare-law PDF carry footnote superscripts that fuse into the extracted text and
+# defeated a bare line-start match, silently DROPPING the provision (its body then glued
+# onto the previous anchor — the 'Rule 59 indexed as Rule 58' drift). Real formats seen:
+#   '15Section 51. Tax deduction at source.-'        digits fused to the word
+#   '7[Section 74A. Determination of tax…'           amendment bracket prefix
+#   '51[Rule 80. Annual return .-'                   amendment bracket prefix
+#   'Rule 62. 19[Form and manner of submission…'     marker before the TITLE capital
+# A leading quote ('"Rule 61. …', a footnote quoting the PRE-substitution text) is
+# deliberately NOT matched — that text is the repealed version, not the current law.
+_AMEND_PRE = r"(?:\d{1,3}\s*\[)?\s*|\d{1,3}"            # '51[' / '15' fused / nothing
+_TITLE_PRE = r"(?:\d{1,3}\[)?\s*"                       # '19[' before the title capital
+_SECTION = re.compile(
+    rf"^[ \t*]*(?:{_AMEND_PRE})(?:Section|Sec\.?)\s+(\d+[A-Z]?)\.\s*{_TITLE_PRE}[A-Z]", re.M)
 _SUBSEC = re.compile(r"^\s*\((\d+)\)", re.M)            # (1) (2) ...
 _CLAUSE = re.compile(r"^\s*\(([a-z])\)", re.M)          # (a) (b) ...
 _PROVISO = re.compile(r"\bProvided that\b", re.I)
-_RULE = re.compile(r"^[ \t*]*Rule\s+(\d+[A-Z]?)\.\s+[A-Z]", re.M)
+_RULE = re.compile(
+    rf"^[ \t*]*(?:{_AMEND_PRE})Rule\s+(\d+[A-Z]?)\.\s*{_TITLE_PRE}[A-Z]", re.M)
 _CHAPTER = re.compile(r"^[ \t*]*CHAPTER\s+([IVXLCDM]+|\d+)\b", re.M | re.I)
 # layout heading sentinel emitted by ingestion.layout: \x1fHEADING\x1f<level>\x1f<text>
 _LHEAD = re.compile(rf"^{re.escape(HEAD_PREFIX)}(\d+){re.escape(HSEP)}(.*)$", re.M)
@@ -46,6 +61,25 @@ _XREF = re.compile(
 )
 
 _MIN_STATUTE_ANCHORS = 3   # >= this many Section/Rule anchors => treat as statute
+
+# Act/Rules PART boundaries inside a multi-Act compendium (the bare-law PDF holds the
+# CGST Act, CGST Rules, IGST Act/Rules, UTGST Act and the Compensation Act back-to-back).
+# Without these, 'Section 12' of the IGST Act and 'Section 12' of the CGST Act collide on
+# one breadcrumb/graph key and the wrong Act's provision gets boosted (the 'time of
+# supply → IGST §12 place-of-supply' miss). Case-SENSITIVE on purpose: real part titles
+# are ALL-CAPS at line start (and may wrap mid-phrase, hence \s+); in-text references
+# ('…means the Central Goods and Services Tax Act…') are lower/Title case and must NOT
+# create a boundary. The Compensation Act's title is Title-Case with a capital 'To'
+# ('(Compensation To States)') which references never use.
+_ACT_PARTS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"^[ \t]*THE\s+CENTRAL\s+GOODS\s+AND\s+SERVICES\s+TAX\s+ACT", re.M), "CGST Act"),
+    (re.compile(r"^[ \t]*THE\s+CENTRAL\s+GOODS\s+AND\s+SERVICES\s+TAX\s+RULES", re.M), "CGST Rules"),
+    (re.compile(r"^[ \t]*THE\s+INTEGRATED\s+GOODS\s+AND\s+SERVICES\s+TAX\s+ACT", re.M), "IGST Act"),
+    (re.compile(r"^[ \t]*THE\s+INTEGRATED\s+GOODS\s+AND\s+SERVICES\s+TAX\s+RULES", re.M), "IGST Rules"),
+    (re.compile(r"^[ \t]*THE\s+UNION\s+TERRITORY\s+GOODS\s+AND\s+SERVICES\s+TAX\s+ACT", re.M), "UTGST Act"),
+    (re.compile(r"^[ \t]*The\s+Goods\s+and\s+Services\s+Tax\s+\(Compensation\s+To\s+States\)\s+Act", re.M), "Compensation Act"),
+    (re.compile(r"^[ \t]*THE\s+GOODS\s+AND\s+SERVICES\s+TAX\s+\(COMPENSATION\s+TO\s+STATES\)\s+ACT", re.M), "Compensation Act"),
+]
 
 
 def _strip_markers(text: str) -> str:
@@ -186,6 +220,15 @@ class LegalSplitter:
 
     def _statute_segments(self, clean: str, anchors: list[tuple[int, str]]):
         chapters = [(m.start(), f"Chapter {m.group(1).upper()}") for m in _CHAPTER.finditer(clean)]
+        # Act-part labels: prefix each chapter with its Act ('IGST Act > Chapter V') so
+        # same-numbered provisions of different Acts stay distinct downstream (breadcrumb,
+        # graph key, reranker boost). No-op for single-Act docs (no part titles found).
+        parts = sorted(
+            (m.start(), label) for pat, label in _ACT_PARTS for m in pat.finditer(clean)
+        )
+        if parts:
+            chapters = [(cpos, f"{self._chapter_for(cpos, parts) or ''} > {clabel}".lstrip(" >"))
+                        for cpos, clabel in chapters]
         raw: list[tuple[int, str, str]] = []
         for i, (pos, header) in enumerate(anchors):
             end = anchors[i + 1][0] if i + 1 < len(anchors) else len(clean)
@@ -193,12 +236,17 @@ class LegalSplitter:
         # A table of contents lists every "Section N <title>" back-to-back, yielding
         # short heading-only stubs that duplicate (and outrank) the real bodies. For
         # each label keep only the longest segment — the actual body — drop the stub.
-        best: dict[str, tuple[int, str]] = {}
+        # Keyed by (ACT PART, header), NOT header alone: in the multi-Act compendium
+        # 'Section 12' exists in both the CGST and IGST Acts, and a bare-header key let
+        # the longer Act's body silently DELETE the other Act's provision (how CGST §7
+        # vanished while the Compensation Act's §7 survived).
+        best: dict[tuple[str, str], tuple[int, str]] = {}
         for pos, header, body in raw:
-            if header not in best or len(body) > len(best[header][1]):
-                best[header] = (pos, body)
+            key = (self._chapter_for(pos, parts) if parts else "", header)
+            if key not in best or len(body) > len(best[key][1]):
+                best[key] = (pos, body)
         ordered = sorted(best.items(), key=lambda kv: kv[1][0])
-        return [(h, body, self._chapter_for(pos, chapters)) for h, (pos, body) in ordered]
+        return [(h, body, self._chapter_for(pos, chapters)) for (_a, h), (pos, body) in ordered]
 
     def _layout_segments(self, marked: str, anchors: list[tuple[int, str]]):
         out: list[tuple[str, str, str]] = []

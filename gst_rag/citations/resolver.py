@@ -177,7 +177,9 @@ def _make_cite(marker: str, ch) -> Citation:
     )
 
 
-def resolve_citations(answer_text: str, hits: list[RetrievalHit]) -> list[Citation]:
+def _build_pruned(answer_text: str, hits: list[RetrievalHit]) -> list[Citation]:
+    """Shared core: build citations for the [n] markers found in the answer, prune the
+    low-overlap ones (config-gated). Citation.marker keeps the ORIGINAL [n]."""
     s = get_settings()
     prune = bool(s.p("generation", "prune_citations", default=False))
     min_shared = int(s.p("generation", "citation_min_shared", default=3))
@@ -201,7 +203,47 @@ def resolve_citations(answer_text: str, hits: list[RetrievalHit]) -> list[Citati
             kept = [c for c, sh in built if sh >= min_shared]
             cites = kept or [max(built, key=lambda cs: cs[1])[0]]
     else:
-        # Model cited nothing: surface only the SINGLE best source (was top-3 — dumping
-        # three uncited sources was itself a source of "wrong things referred").
-        cites = [_make_cite("[1]", h.chunk) for h in hits[:1]]
-    return _disambiguate(cites)
+        # Model cited nothing: surface the single best source ONLY when it actually
+        # overlaps the answer — attaching an unrelated top hit was itself a citation
+        # error (the "what is GST → DRC-03 apartment rates" case).
+        cites = []
+        if hits and _shared_terms(answer_text, hits[0].chunk.text or "") >= min_shared:
+            cites = [_make_cite("[1]", hits[0].chunk)]
+    return cites
+
+
+def resolve_citations(answer_text: str, hits: list[RetrievalHit]) -> list[Citation]:
+    return _disambiguate(_build_pruned(answer_text, hits))
+
+
+def resolve_and_renumber(answer_text: str, hits: list[RetrievalHit]) -> tuple[str, list[Citation]]:
+    """resolve_citations + marker hygiene: after pruning, the [n] markers in the text
+    used to keep their original numbers while the visible citation list shrank — answers
+    showing "[5]" against a 3-row list. Here the surviving citations are renumbered
+    sequentially in first-appearance order, every kept marker in the text is rewritten to
+    its new number, and dangling markers (pruned, or out of range — a model-invented
+    "[7]" with 5 sources) are stripped. Returns (rewritten_text, citations)."""
+    cites = _build_pruned(answer_text, hits)
+    kept_old = []                                  # old n, in first-appearance order
+    kept_set = {int(c.marker.strip("[]")) for c in cites}
+    for m in _MARKER.finditer(answer_text):
+        n = int(m.group(1))
+        if n in kept_set and n not in kept_old:
+            kept_old.append(n)
+    mapping = {old: i + 1 for i, old in enumerate(kept_old)}
+
+    def _sub(m: re.Match) -> str:
+        n = int(m.group(1))
+        return f"[{mapping[n]}]" if n in mapping else ""
+
+    text = _MARKER.sub(_sub, answer_text)
+    text = re.sub(r"[ \t]+([.,;:)\]])", r"\1", text)   # tidy space left by stripped markers
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    by_old = {int(c.marker.strip("[]")): c for c in cites}
+    ordered = [by_old[old] for old in kept_old]
+    for c in ordered:
+        c.marker = f"[{mapping[int(c.marker.strip('[]'))]}]"
+    # a no-marker answer with a rescued top-source keeps its [1]
+    if not ordered and cites:
+        ordered = cites
+    return text, _disambiguate(ordered)

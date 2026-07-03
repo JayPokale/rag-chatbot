@@ -47,16 +47,33 @@ def canon_ref(ref: str) -> str:
     return _canon_ref(ref)
 
 
+# Act namespace from a breadcrumb path. The bare-law compendium holds CGST + IGST +
+# UTGST + Compensation Acts back-to-back; un-namespaced keys collided ('s12' = CGST
+# time-of-supply AND IGST place-of-supply). CGST is the DEFAULT (unprefixed) namespace —
+# it's what an un-qualified user query means, and it keeps every existing key/caller
+# working. Non-CGST provisions get an act prefix ('igst:s12').
+def act_ns(path: str) -> str:
+    low = (path or "").lower()
+    if "igst" in low or "integrated goods" in low:
+        return "igst:"
+    if "utgst" in low or "union territory goods" in low:
+        return "utgst:"
+    if "compensation" in low:
+        return "comp:"
+    return ""
+
+
 def provision_key(ch: Chunk) -> str:
-    """Per-chunk graph node key from the breadcrumb path — 's16', 's17', 'r42', 's86a'.
+    """Per-chunk graph node key from the breadcrumb path — 's16', 'r42', 'igst:s12'.
     NOT meta.section_number / rule_number: those are whole-PDF artifacts ('73',
     'Rule 163') identical across every bare-law chunk, which collapses the entire
     statute onto one node and is why neighbors() returned noise. Falls back to doc_id
     for unstructured docs (circulars) so each is its own node and its cross-refs still
     link to the sections it cites."""
-    m = _PROV_RE.search(ch.parent_section_path or "")
+    path = ch.parent_section_path or ""
+    m = _PROV_RE.search(path)
     if m:
-        return _canon_ref(f"{m.group(1)} {m.group(2)}")
+        return act_ns(path) + _canon_ref(f"{m.group(1)} {m.group(2)}")
     return (ch.doc_id or "").lower()
 
 

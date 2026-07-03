@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 from ..config import get_settings
@@ -92,6 +93,45 @@ def mmr_select(hits: list[RetrievalHit], k: int, lam: float = 0.5) -> list[Retri
     return [hits[i] for i in selected]
 
 
+_SUBKEY = re.compile(r"^([sr]\d+[a-z]?)(\(.+\))$")
+
+
+def _graph_ids_for(graph, key: str, per_node: int | None = None) -> tuple[list[str], str]:
+    """Graph chunk_ids for a canonical provision key, with SUBSECTION FALLBACK.
+
+    Graph nodes are section-level ('s9', 'r42') — breadcrumb paths never carry the
+    subsection — so a lookup for 's9(5)' used to return [] and silently disable the
+    named-provision guarantee for EVERY subsection query (§9(5), §34(2), §75(12)…).
+    When the exact key has no node, retry the base section and return the asked
+    subsection marker so the caller can prefer the matching chunk. Returns
+    (chunk_ids, subsection_marker) where marker is '' for section-level keys."""
+    ids = (graph.chunk_ids_for([key]) if per_node is None
+           else graph.chunk_ids_for([key], per_node=per_node))
+    if ids:
+        return ids, ""
+    m = _SUBKEY.match(key)
+    if not m:
+        return [], ""
+    base, sub = m.group(1), m.group(2)
+    # fetch deeper for a subsection: the asked sub-clause is rarely the chapeau chunk
+    # (§9(5) sits several chunks into §9's node — 12 covers every long section seen)
+    ids = graph.chunk_ids_for([base], per_node=per_node or 12)
+    return ids, sub
+
+
+def _prefer_subsection(store, ids: list[str], sub: str) -> list:
+    """Fetch chunks for `ids`, ordering any whose text leads with the asked
+    subsection marker ('(5)') first, so the exact sub-clause enters the pool ahead
+    of the section chapeau. No-op ordering when `sub` is empty."""
+    hits = store.get_by_ids(ids)
+    if not sub or not hits:
+        return hits
+    def _leads(h) -> bool:
+        text = re.sub(r"^\s*\[[^\]]*\]\s*", "", (h.chunk.text or "").lstrip())
+        return text.startswith(sub)
+    return sorted(hits, key=lambda h: (not _leads(h)))
+
+
 def _merge_named_provisions(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
     """Prepend the chunks of any explicitly-named provision (graph fetch) that the
     hybrid pool missed, so a section-named question can't lose its own provision to a
@@ -106,19 +146,20 @@ def _merge_named_provisions(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
         keys = [canon_ref(f"section {s}") for s in secs] + [canon_ref(f"rule {r}") for r in rules]
         have = {h.chunk.chunk_id for h in hits}
         graph = get_graph()
+        store = get_store()
         # GAP-ONLY fetch: add a named provision's chunks ONLY when that provision is
         # ENTIRELY absent from the candidate pool (a true recall gap, e.g. §7 for "definition
         # of supply"). If any chunk of the provision is already present, skip it — prepending
         # its chapeau would just displace the already-retrieved relevant sub-clause (the
         # measured-negative regression this avoids).
-        new_ids: list[str] = []
+        extra: list[RetrievalHit] = []
         for key in keys:
-            ids = graph.chunk_ids_for([key])
+            ids, sub = _graph_ids_for(graph, key)
             if ids and not any(c in have for c in ids):
-                new_ids.extend(c for c in ids if c not in have)
-        if not new_ids:
+                new_ids = [c for c in ids if c not in have]
+                extra.extend(_prefer_subsection(store, new_ids, sub))
+        if not extra:
             return hits
-        extra = get_store().get_by_ids(new_ids)
         return extra + hits  # prepend -> inside the rerank candidate window
     except Exception as e:
         log.debug("named-provision fetch skipped: %s", e)
@@ -146,19 +187,21 @@ def _ensure_named_present(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
         from ..vectorstore import get_store
         keys = [canon_ref(f"section {s}") for s in secs] + [canon_ref(f"rule {r}") for r in rules]
         graph = get_graph()
-        ids = graph.chunk_ids_for(keys)
-        if not ids:
-            # The named-fetch guarantee depends on the graph; a missing node silently
-            # disables it. WARN (not debug) so corpus/graph gaps are visible.
-            log.warning("named provision %s has no graph node; precision guarantee inactive", keys)
-            return hits
+        store = get_store()
         have = {h.chunk.chunk_id for h in hits}
-        fetch_ids = [c for c in ids if c not in have]
-        if not fetch_ids:
+        candidates: list = []
+        for key in keys:
+            ids, sub = _graph_ids_for(graph, key)
+            fetch = [c for c in ids if c not in have]
+            if fetch:
+                candidates.extend(_prefer_subsection(store, fetch, sub))
+        if not candidates:
+            if not any(_graph_ids_for(graph, k)[0] for k in keys):
+                # The named-fetch guarantee depends on the graph; a missing node silently
+                # disables it. WARN (not debug) so corpus/graph gaps are visible.
+                log.warning("named provision %s has no graph node; precision guarantee inactive", keys)
             return hits
-        extra = get_store().get_by_ids(fetch_ids[:1])
-        if not extra:
-            return hits
+        extra = candidates[:1]
         if not hits:
             return extra
         # replace the lowest-scored kept hit so the context size is unchanged
@@ -245,11 +288,15 @@ def retrieve(
     # straight from the graph node map (a weak sub-query otherwise retrieves noise).
     named = [canon_ref(f"section {s}") for s in qa.sections]
     named += [canon_ref(f"rule {r2}") for r2 in qa.rules]
-    named_ids = [c for c in graph.chunk_ids_for(named) if c not in picked]
-    for nh in get_store().get_by_ids(named_ids):
-        picked.setdefault(nh.chunk.chunk_id, nh)
+    for key in named:
+        ids, sub = _graph_ids_for(graph, key)
+        for nh in _prefer_subsection(get_store(), [c for c in ids if c not in picked], sub):
+            picked.setdefault(nh.chunk.chunk_id, nh)
     # graph expansion: from each named/seed provision, pull cross-referenced chunks.
-    seeds = list({provision_key(h.chunk) for lst in sub_tops for h in lst[:2]} | set(named))
+    # seed graph expansion with BASE section keys — subsection keys ('s9(5)') have no
+    # node, so they'd expand to nothing; 's9' pulls the real cross-reference edges.
+    named_bases = {(_SUBKEY.match(k).group(1) if _SUBKEY.match(k) else k) for k in named}
+    seeds = list({provision_key(h.chunk) for lst in sub_tops for h in lst[:2]} | named_bases)
     hops = cfg.p("retrieval", "graph_hops", default=2)
     new_ids = [cid for cid in graph.neighbors(seeds, hops=hops) if cid not in picked]
     for nh in get_store().get_by_ids(new_ids[:20]):

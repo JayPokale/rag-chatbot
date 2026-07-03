@@ -17,7 +17,7 @@ from .query.condense import condense
 from .query.normalize import normalize_query
 from .query.router import Route
 from .schema import Answer
-from .citations import resolve_citations
+from .citations import resolve_and_renumber
 
 log = get_logger("pipeline")
 
@@ -159,7 +159,9 @@ def _general_fallback_answer(query: str, qa, route_name: str, confidence: float,
     / no live LLM answered (caller then abstains). Rate + computation never reach here; they
     abstain earlier and stay exact."""
     s = get_settings()
-    if not s.p("general_fallback", "enabled", default=True):
+    # default FALSE (RC-2): answering legal questions from model memory is opt-in only,
+    # never the silent default. See docs/analysis_report.md.
+    if not s.p("general_fallback", "enabled", default=False):
         return None
     try:
         from .llm.generate import general_answer
@@ -547,9 +549,10 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
             return fb
         ans = Answer(
             query=query, route=route_name,
-            text="I don't have authoritative source material on this in my knowledge "
-                 "base, so I can't answer it reliably. It may fall outside the ingested "
-                 "GST corpus (for example, historical rate schedules or very recent "
+            text="The requested information is not present in the indexed document "
+                 "collection — the retrieved provisions do not cover this question, so "
+                 "I won't answer it from memory. It may fall outside the ingested GST "
+                 "corpus (for example, historical rate schedules or very recent "
                  "changes). Please check the relevant CBIC notification or consult a "
                  "GST professional.",
             confidence=confidence, abstained=True,
@@ -571,7 +574,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         debated = True
         vr = verify(text, ctx)
 
-    citations = resolve_citations(text, hits)
+    text, citations = resolve_and_renumber(text, hits)
     if not vr["ok"]:
         note = ["\n\n⚠ Verifier could not ground these statements in the cited sources; treat with caution:"]
         note += [f"  • {claim}" for claim in vr.get("unsupported", [])[:3]]
@@ -834,7 +837,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         debated = True
         vr = verify(text, ctx)
 
-    citations = resolve_citations(text, hits)
+    text, citations = resolve_and_renumber(text, hits)
     if not vr["ok"]:
         note = ["\n\n⚠ Verifier could not ground these statements in the cited sources; treat with caution:"]
         note += [f"  • {claim}" for claim in vr.get("unsupported", [])[:3]]
@@ -894,8 +897,16 @@ def _maybe_cache(ans: Answer, qa) -> None:
     # Never cache a STUB (all LLM providers throttled): it has no real answer text, and
     # caching it pins the throttle artifact for the whole TTL so later (un-throttled)
     # queries keep returning the stub from cache instead of a real grounded answer.
-    if get_settings().cache_enabled and not ans.abstained and not _is_stub(ans.text):
-        from .cache import get_cache
+    # QUALITY FLOOR (RC-5): never cache a below-gate or ungrounded-route answer either —
+    # the cache replayed a wrong low-confidence "what is GST" verbatim for every rephrase.
+    s = get_settings()
+    if not s.cache_enabled or ans.abstained or _is_stub(ans.text):
+        return
+    if ans.route in ("general", "web"):
+        return
+    if ans.confidence < s.confidence_threshold:
+        return
+    from .cache import get_cache
 
-        meta = _cache_meta(qa, ans.route)
-        get_cache().put(qa.normalized, meta, ans)
+    meta = _cache_meta(qa, ans.route)
+    get_cache().put(qa.normalized, meta, ans)
