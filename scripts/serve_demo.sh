@@ -25,11 +25,12 @@ pkill -f "uvicorn gst_rag.api" 2>/dev/null || true
 pkill -f "cloudflared tunnel" 2>/dev/null || true
 sleep 2
 
-# statute index into RAM (always); cases index only if it exists on this box
-if [ ! -d /dev/shm/qdrant_data ]; then
-  echo "copying statute index to /dev/shm ..."
-  cp -r qdrant_data /dev/shm/
-fi
+# statute index into RAM — ALWAYS refresh so a stale/partial/empty copy from a
+# previous run can't shadow the real index (that's the classic "indexed_chunks=0").
+# It's only ~72MB into tmpfs, so re-copying every launch is instant.
+echo "copying statute index to /dev/shm (fresh) ..."
+rm -rf /dev/shm/qdrant_data
+cp -r qdrant_data /dev/shm/
 if [ -d qdrant_data_cases ] && [ ! -d /dev/shm/qdrant_data_cases ]; then
   echo "copying cases index to /dev/shm ..."
   cp -r qdrant_data_cases /dev/shm/
