@@ -60,15 +60,31 @@ else
   echo "==> no GPU visible — embedding on CPU (slower but fine)"
 fi
 
-# Build target: RAM. Seed it with the existing index so ingest is INCREMENTAL
-# (only new/changed docs embed); FRESH=1 rebuilds everything.
-export QDRANT_PATH=/dev/shm/qdrant_ingest
-rm -rf "$QDRANT_PATH"
-if [ "${FRESH:-0}" != "1" ] && [ -d qdrant_data ]; then
-  echo "==> seeding RAM index from repo qdrant_data (incremental ingest)"
-  cp -r qdrant_data "$QDRANT_PATH"
-fi
+# Build target. Home is no longer full, so DISK build is the default: build straight
+# into the repo (no RAM->disk copy, index survives the Slurm job). Set BUILD=ram to
+# build in /dev/shm instead (use only if home is tight again).
+# Either way: FRESH=1 rebuilds from scratch; otherwise the existing index is seeded so
+# ingest is INCREMENTAL (only new/changed docs embed).
+BUILD="${BUILD:-disk}"
 unset QDRANT_URL
+
+if [ "$BUILD" = "ram" ]; then
+  export QDRANT_PATH=/dev/shm/qdrant_ingest
+  rm -rf "$QDRANT_PATH"
+  if [ "${FRESH:-0}" != "1" ] && [ -d qdrant_data ]; then
+    echo "==> seeding RAM index from repo qdrant_data (incremental ingest)"
+    cp -r qdrant_data "$QDRANT_PATH"
+  fi
+else
+  # DISK build: work on a sibling copy so a crash can't corrupt the live index.
+  export QDRANT_PATH="$PWD/qdrant_data.new"
+  rm -rf "$QDRANT_PATH"
+  if [ "${FRESH:-0}" != "1" ] && [ -d qdrant_data ]; then
+    echo "==> seeding disk index from repo qdrant_data (incremental ingest)"
+    cp -r qdrant_data "$QDRANT_PATH"
+  fi
+  echo "==> building on disk at $QDRANT_PATH (home has space)"
+fi
 
 echo "==> ingesting data/raw into $QDRANT_PATH ..."
 if [ "${FRESH:-0}" = "1" ]; then
@@ -80,10 +96,12 @@ fi
 echo "==> coverage check"
 python scripts/check_corpus_coverage.py || echo "(coverage gaps above — check missing sources)"
 
-# copy the finished index back to the repo (atomic-ish: build alongside, then swap)
+# install the finished index into the repo (atomic-ish: build alongside, then swap)
 echo "==> installing index into repo qdrant_data/"
-rm -rf qdrant_data.new
-cp -r "$QDRANT_PATH" qdrant_data.new
+if [ "$BUILD" = "ram" ]; then
+  rm -rf qdrant_data.new
+  cp -r "$QDRANT_PATH" qdrant_data.new
+fi
 rm -f qdrant_data.new/.lock
 rm -rf qdrant_data.old
 [ -d qdrant_data ] && mv qdrant_data qdrant_data.old

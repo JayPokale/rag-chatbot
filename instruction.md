@@ -160,10 +160,12 @@ writes the index + caches into `$HOME` → `[Errno 28]`). Use the wrapper:
 #   1. drop new PDFs / .md into data/raw/
 scp -i ~/ssh_key_coeft newdoc.pdf sobhan@103.42.201.28:~/jay_pokale/rag-chatbot/data/raw/
 
-#   2. ingest (builds in /dev/shm, installs back into repo qdrant_data/)
+#   2. ingest (builds ON DISK by default now that home has space, installs into qdrant_data/)
 FRESH=1 bash scripts/server_ingest.sh  # FIRST run after the 2026-07-03 chunker fixes:
                                        # MUST be FRESH=1 (old chunks carry the buggy
                                        # anchors). Later doc-additions: no flag needed.
+                                       # BUILD=ram bash ... = build in /dev/shm (only if
+                                       # home gets tight again). Default BUILD=disk.
 
 #   3. restart serving
 bash scripts/serve_ram.sh
