@@ -16,7 +16,7 @@
 # with: export CUDA_VISIBLE_DEVICES=""
 set -euo pipefail
 
-cd ~/jay_pokale/gst_serve
+cd ~/jay_pokale/rag-chatbot
 source /dev/shm/venv/bin/activate
 
 # project root on the path: `python scripts/ingest.py` adds scripts/, not the root,
