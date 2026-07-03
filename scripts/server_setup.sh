@@ -15,10 +15,27 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
 echo "==> repo: $REPO_DIR"
 
-# --- python venv + deps -----------------------------------------------------
-PY="${PYTHON:-python3}"
+# --- pick a venv-capable python --------------------------------------------
+# Priority: explicit $PYTHON  ->  system python3 (if it can build venvs)  ->
+# uv's standalone CPython 3.12 (no conda, no sudo). This makes `.venv` creation
+# work even on a locked-down node whose python3 has no ensurepip.
+PY="${PYTHON:-}"
+if [ -z "$PY" ] && python3 -c "import ensurepip, venv" >/dev/null 2>&1; then
+  PY="python3"
+fi
+if [ -z "$PY" ]; then
+  echo "==> system python3 can't build venvs (no ensurepip) — bootstrapping uv (no conda, no sudo)"
+  if ! command -v uv >/dev/null 2>&1; then
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    [ -f "$HOME/.local/bin/env" ] && source "$HOME/.local/bin/env"
+    export PATH="$HOME/.local/bin:$PATH"
+  fi
+  uv python install 3.12
+  PY="$(uv python find 3.12)"
+fi
+
 if [ ! -d .venv ]; then
-  echo "==> creating .venv ($("$PY" --version 2>&1))"
+  echo "==> creating .venv in $REPO_DIR (seed: $PY, $("$PY" --version 2>&1))"
   "$PY" -m venv .venv
 fi
 # shellcheck disable=SC1091
