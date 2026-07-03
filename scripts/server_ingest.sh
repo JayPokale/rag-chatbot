@@ -60,6 +60,36 @@ else
   echo "==> no GPU visible — embedding on CPU (slower but fine)"
 fi
 
+# --- CONTEXTUAL=1: LLM-written context line per chunk BEFORE embedding (Anthropic
+# contextual retrieval — the "best embeddings" mode). One LLM call per chunk
+# (disk-cached at data/.context_cache.json; re-runs are free). Strict by default:
+# if the LLM dies mid-run, affected docs are marked FAILED, never half-annotated.
+if [ "${CONTEXTUAL:-0}" = "1" ]; then
+  export CONTEXTUAL_RETRIEVAL=true
+  export CONTEXTUAL_WORKERS="${CONTEXTUAL_WORKERS:-6}"
+  # chunks are budgeted to ~512 tokens; the prepended context line (~40 tok) would
+  # silently TRUNCATE the chunk tail at encode time. bge-m3 handles 8192; 1024 is
+  # ample and cheap on the A100.
+  export EMBED_MAX_LENGTH="${EMBED_MAX_LENGTH:-1024}"
+  echo "==> contextual retrieval ON (workers=$CONTEXTUAL_WORKERS, embed window=$EMBED_MAX_LENGTH)"
+  echo "==> preflight: checking the LLM answers (one real call) ..."
+  ok=$(python -c "
+from gst_rag.llm.client import get_llm
+try:
+    out = get_llm().complete('Reply with exactly: OK', model='small', max_tokens=8)
+    print('YES' if out and not out.strip().startswith('[STUB') else 'NO')
+except Exception:
+    print('NO')
+" 2>/dev/null | tail -1)
+  if [ "$ok" != "YES" ]; then
+    echo "ERROR: LLM preflight failed — the model endpoint is not answering."
+    echo "       Contextual ingest would fail on every chunk. Fix .env (COEFT/GROQ key"
+    echo "       reachable from THIS node) or run without CONTEXTUAL=1."
+    exit 1
+  fi
+  echo "==> LLM preflight OK"
+fi
+
 # Build target. Home is no longer full, so DISK build is the default: build straight
 # into the repo (no RAM->disk copy, index survives the Slurm job). Set BUILD=ram to
 # build in /dev/shm instead (use only if home is tight again).
