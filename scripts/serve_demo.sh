@@ -53,7 +53,11 @@ else
 fi
 
 # runtime env (CPU — GPUs on this node are oversubscribed/walled)
-export HF_HOME=/dev/shm/hf_cache XDG_CACHE_HOME=/dev/shm/cache
+# HF model cache: PERSISTENT by default ($HOME survives across sessions -> no
+# re-download of the ~6GB of weights). Override HF_HOME before running to stage
+# elsewhere (e.g. /dev/shm) for faster loads if you pre-copy the weights there.
+export HF_HOME="${HF_HOME:-$HOME/.cache/huggingface}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 export QDRANT_PATH=/dev/shm/qdrant_data GST_DATA_DIR=$PWD/data
 # cases index is optional — only wire it in if it was actually copied to RAM
 if [ -d /dev/shm/qdrant_data_cases ]; then
