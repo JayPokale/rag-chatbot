@@ -8,13 +8,23 @@ from ..schema import RetrievalHit
 from .client import get_llm
 from .prompts import (
     ANSWER_TEMPLATE,
+    GENERAL_GROUNDED_TEMPLATE,
     GENERAL_TEMPLATE,
     SYSTEM_GENERAL,
     SYSTEM_GROUNDED,
+    SYSTEM_GROUNDED_BLEND,
     SYSTEM_WEB,
     WEB_SUMMARY_TEMPLATE,
     build_context,
 )
+
+
+def _grounded_system() -> str:
+    """Strict context-only system, or the blended grounded+own-knowledge system when
+    generation.blend_mode is on (one woven answer; specifics stay cited + verified)."""
+    return (SYSTEM_GROUNDED_BLEND
+            if get_settings().p("generation", "blend_mode", default=False)
+            else SYSTEM_GROUNDED)
 
 
 def generate_answer(question: str, hits: list[RetrievalHit]) -> tuple[str, str]:
@@ -24,7 +34,7 @@ def generate_answer(question: str, hits: list[RetrievalHit]) -> tuple[str, str]:
     prompt = ANSWER_TEMPLATE.format(context=ctx, question=question)
     text = get_llm().complete(
         prompt,
-        system=SYSTEM_GROUNDED,
+        system=_grounded_system(),
         model="primary",
         temperature=s.p("generation", "temperature", default=0.1),
         max_tokens=s.p("generation", "max_tokens", default=1200),
@@ -40,7 +50,7 @@ def generate_answer_stream(question: str, hits: list[RetrievalHit]):
     prompt = ANSWER_TEMPLATE.format(context=ctx, question=question)
     tokens = get_llm().stream(
         prompt,
-        system=SYSTEM_GROUNDED,
+        system=_grounded_system(),
         model="primary",
         temperature=s.p("generation", "temperature", default=0.1),
         max_tokens=s.p("generation", "max_tokens", default=1200),
@@ -48,14 +58,20 @@ def generate_answer_stream(question: str, hits: list[RetrievalHit]):
     return tokens, ctx
 
 
-def general_answer(question: str) -> str:
-    """Plain-language, general-knowledge GST answer used ONLY as the assistant fallback
-    when grounded retrieval can't answer (see pipeline). No document context — the model
-    is told not to invent specific numbers/citations. Returns the client's stub marker
-    when no live LLM is configured, so the caller can fall back to a hard abstain instead
-    of emitting a useless stub."""
+def general_answer(question: str, hits: list[RetrievalHit] | None = None) -> str:
+    """Plain-language GST answer used as the assistant fallback when grounded retrieval
+    can't pass the confidence gate (see pipeline). When `hits` are supplied (1.1), the top
+    excerpts are shown to the model so it can answer OPEN-BOOK from the actual corpus
+    instead of pure memory (the source of the worst fabrications); without hits it stays
+    closed-book. Either way the model is told not to invent specifics it cannot see.
+    Returns the client's stub marker when no live LLM is configured, so the caller can fall
+    back to a hard abstain instead of emitting a useless stub."""
     s = get_settings()
-    prompt = GENERAL_TEMPLATE.format(question=question)
+    if hits:
+        excerpts = build_context(hits[:3])
+        prompt = GENERAL_GROUNDED_TEMPLATE.format(question=question, excerpts=excerpts)
+    else:
+        prompt = GENERAL_TEMPLATE.format(question=question)
     return get_llm().complete(
         prompt,
         system=SYSTEM_GENERAL,

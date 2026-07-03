@@ -49,6 +49,10 @@ def _retry_after(resp: "httpx.Response") -> float:
 # NON-standard non-stream response field (`message.textContent`, not `.content`); stream
 # uses standard `delta.content`. `gemma-4-31b` is the working vLLM model (no CoT).
 COEFT_BASE = "https://103.230.85.253/aimodelapi/v1"
+# gemma-4-31b is the preferred answering model: on the 49-question golden set it scored
+# 7.18/10 vs qwen3.6-27b's 6.47/10 (see tmp/model_scorecard.md), and — unlike qwen — it
+# produced zero fabrications. Set COEFT_API_KEY to make it the sole provider; otherwise the
+# Groq/OpenRouter chain serves. Avoid pinning GST_SINGLE_MODEL=qwen for answering.
 COEFT_MODEL_DEFAULT = "gemma-4-31b"
 
 # Groq free endpoint + open-weight model ids.
@@ -97,6 +101,13 @@ class LLMClient:
         self.single_model = os.getenv("GST_SINGLE_MODEL", "").strip()
         # Ordered fallback chain tried (in order) when the primary call errors/429s.
         self._fallbacks: list[dict] = []
+        # Circuit breaker (4.2): after N consecutive primary failures, skip the primary for
+        # a cooldown and go straight to the fallback chain — stops hammering (and sleeping on
+        # Retry-After for) a provider that's clearly down/throttled. Tunable via env.
+        self._cb_threshold = int(os.getenv("LLM_CB_THRESHOLD", "3"))
+        self._cb_cooldown = float(os.getenv("LLM_CB_COOLDOWN", "30"))
+        self._cb_fails = 0
+        self._cb_open_until = 0.0
         # TLS verification (off only for COEFT's self-signed cert).
         self._verify = True
         if coeft_key:
@@ -192,26 +203,39 @@ class LLMClient:
             msgs.append({"role": "system", "content": system})
         msgs.append({"role": "user", "content": prompt})
         mid = self._model_id(model)
-        try:
-            return self._post(self.base_url, self.api_key, mid,
-                              msgs, temperature, max_tokens, self._reff(mid), self._verify)
-        except Exception as e:  # pragma: no cover
-            log.error("LLM primary call failed: %s", e)
-            # All free, so walk the fallback chain (Groq key-2 -> OpenRouter :free) in order.
-            for fb in self._fallbacks:
-                # Single-model lock applies to the Groq fallback (key-2) too; OpenRouter
-                # is a different host with its own id namespace, so it keeps its own.
-                if self.single_model and fb["base_url"] == GROQ_BASE:
-                    fb_model = self.single_model
-                else:
-                    fb_model = fb["small"] if model == "small" else fb["primary"]
-                try:
-                    log.warning("falling back to %s model=%s", fb["base_url"], fb_model)
-                    return self._post(fb["base_url"], fb["api_key"], fb_model,
-                                      msgs, temperature, max_tokens, self._reff(fb_model), self._verify)
-                except Exception as e2:  # pragma: no cover
-                    log.error("LLM fallback (%s) failed: %s", fb["base_url"], e2)
-            return self._stub(prompt)
+        # Circuit open -> skip the primary entirely and serve from the fallback chain until
+        # the cooldown elapses (no fallbacks -> we still try the primary as a last resort).
+        cb_open = time.monotonic() < self._cb_open_until
+        if not (cb_open and self._fallbacks):
+            try:
+                out = self._post(self.base_url, self.api_key, mid,
+                                 msgs, temperature, max_tokens, self._reff(mid), self._verify)
+                self._cb_fails = 0  # success resets the breaker
+                return out
+            except Exception as e:  # pragma: no cover
+                log.error("LLM primary call failed: %s", e)
+                self._cb_fails += 1
+                if self._cb_fails >= self._cb_threshold:
+                    self._cb_open_until = time.monotonic() + self._cb_cooldown
+                    log.warning("LLM circuit breaker OPEN for %.0fs after %d failures",
+                                self._cb_cooldown, self._cb_fails)
+        # All free, so walk the fallback chain (Groq key-2 -> OpenRouter :free) in order.
+        for fb in self._fallbacks:
+            # Single-model lock applies to the Groq fallback (key-2) too; OpenRouter
+            # is a different host with its own id namespace, so it keeps its own.
+            if self.single_model and fb["base_url"] == GROQ_BASE:
+                fb_model = self.single_model
+            else:
+                fb_model = fb["small"] if model == "small" else fb["primary"]
+            try:
+                log.warning("falling back to %s model=%s", fb["base_url"], fb_model)
+                out = self._post(fb["base_url"], fb["api_key"], fb_model,
+                                 msgs, temperature, max_tokens, self._reff(fb_model), self._verify)
+                self._cb_fails = 0  # a working fallback resets the breaker
+                return out
+            except Exception as e2:  # pragma: no cover
+                log.error("LLM fallback (%s) failed: %s", fb["base_url"], e2)
+        return self._stub(prompt)
 
     def stream(
         self,

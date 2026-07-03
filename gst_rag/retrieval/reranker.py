@@ -215,11 +215,19 @@ def rerank_batched(
             ]
             secs, rules = _query_refs(q)
             if (secs or rules) and rescored:
+                # mirror the serial rerank section-boost (was a NameError on _matches_ref,
+                # which silently forced the serial fallback on every named multi_hop query):
+                # exact section+subsection DOMINATES the pool; right-section-wrong-subsection
+                # gets a small nudge below it.
                 vals = [h.score for h in rescored]
-                spread = (max(vals) - min(vals)) or 1.0
+                lo, hi = min(vals), max(vals)
+                spread = (hi - lo) or 1.0
                 for h in rescored:
-                    if _matches_ref(h.chunk, secs, rules):
-                        h.score += spread
+                    lvl = _ref_level(h.chunk, secs, rules)
+                    if lvl == 2:
+                        h.score = hi + spread + (h.score - lo)
+                    elif lvl == 1:
+                        h.score += spread * 0.15
             rescored.sort(key=lambda x: x.score, reverse=True)
             from .calibration import calibrate, enabled as _calib_on
             if _calib_on():

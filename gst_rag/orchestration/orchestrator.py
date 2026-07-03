@@ -80,16 +80,18 @@ def _answer_from_web(query: str, qa, wr: WebResult, confidence: float) -> Answer
 
 def orchestrate_fallback(
     query: str, qa, route_name: str, confidence: float,
-    *, general_fn: Callable[[str, object, str, float], Optional[Answer]],
+    *, general_fn: Callable[..., Optional[Answer]], hits=None,
 ) -> Optional[Answer]:
     """Escalate a failed grounded answer: official web (enabled + fact-seeking) -> general
     knowledge. Returns an Answer, or None when no tier can answer (caller then abstains).
 
     `general_fn` is the pipeline's existing general fallback, injected to avoid an import
-    cycle. With the web tool off (the default), this is exactly `general_fn` — no behaviour
-    change until the web tier is explicitly enabled AND a provider is registered."""
+    cycle. `hits` (1.1) are the low-confidence retrieved chunks, forwarded so the general
+    tier can answer open-book instead of purely from memory. With the web tool off (the
+    default), this is exactly `general_fn` — no behaviour change until the web tier is
+    explicitly enabled AND a provider is registered."""
     if web_enabled() and wants_fresh_facts(qa):
         wr = search_official(query)
         if wr is not None:
             return _answer_from_web(query, qa, wr, confidence)
-    return general_fn(query, qa, route_name, confidence)
+    return general_fn(query, qa, route_name, confidence, hits=hits)

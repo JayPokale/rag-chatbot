@@ -42,7 +42,7 @@ notification goes live on the next query with zero retraining.
 
 | Layer | Choice |
 | --- | --- |
-| **LLM** | Llama-3.3-70B — Groq free tier (primary) → OpenRouter `:free` (fallback) → self-host vLLM |
+| **LLM** | COEFT gemma-4-31b (primary, when `COEFT_API_KEY` set) → Groq free tier (Llama-3.3-70B / qwen) → OpenRouter `:free` → self-host vLLM. Scorecard: gemma-4-31b 7.18/10 vs qwen3.6-27b 6.47/10 on the 49-question set. |
 | **Embeddings** | `BAAI/bge-m3` — dense **+** sparse, multilingual |
 | **Reranker** | `BAAI/bge-reranker-v2-m3` — cross-encoder (batched) |
 | **NLI verifier** | `MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli` — local, zero API cost; warm-loaded at API startup in daemon thread (model ID overridable via `configs/pipeline.yaml`) |
@@ -92,7 +92,7 @@ flowchart TD
 
     GATE{"🚦 Confidence gate"}
     GATE -->|weak / no hits| AB["🛑 Abstain → human handoff"]
-    GATE -->|ok| GEN["✍️ Generate<br/>grounded Llama-3.3-70B + citations"]
+    GATE -->|ok| GEN["✍️ Generate<br/>grounded LLM (gemma-4-31b) + citations"]
 
     GEN --> INS{"sources don't<br/>cover question?"}
     INS -->|yes| AB
@@ -131,7 +131,7 @@ QUERY → SECURITY GATE (injection scan + PII redact) → MULTI-TURN CONDENSE
                   → CRAG grade ─┬─ strong ────────────────────┤         │
                                 └─ weak → REWRITE/relax/HyDE (≤2) → re-retrieve
       → CONFIDENCE GATE (weak / no hits → ABSTAIN / human handoff) ◄────┘
-      → GENERATE (grounded Llama-3.3-70B + citations)
+      → GENERATE (grounded LLM (gemma-4-31b) + citations)
       → INSUFFICIENT-CONTEXT CHECK (sources don't cover → scoped abstain)
       → VERIFY (high-conf → local NLI DeBERTa-v3 · else LLM verifier) → [DEBATE escalation]
       → CITATION RESOLVER → POL GATE (policy · bitemporal freshness · citation coverage)

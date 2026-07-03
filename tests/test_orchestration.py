@@ -30,7 +30,7 @@ class _Cfg:
         return default
 
 
-def _gen(query, qa, route, conf):
+def _gen(query, qa, route, conf, hits=None):
     return Answer(query=query, route="general", text="GEN", confidence=conf, abstained=False)
 
 

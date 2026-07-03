@@ -105,6 +105,23 @@ _CONCEPT_PROVISION: list[tuple[re.Pattern, str | None, str | None]] = [
     (re.compile(r"\b(ineligible|blocked|disallowed|not allowed|cannot avail|can'?t avail|not available)\b[^.]*\b(itc|input tax credit|credit)\b", re.I), "17(5)", None),
     (re.compile(r"\b(itc|input tax credit)\b[^.]*\b(ineligible|blocked|disallowed|not (allowed|available)|restricted)\b", re.I), "17(5)", None),
     (re.compile(r"\breverse charge\b[^.]*\b(e-?commerce|electronic commerce operator|ecom)", re.I), "9(5)", None),
+    # Concept anchors added from the qa_results.md failure set: each of these questions
+    # went to the parametric `general` fallback because retrieval was never pointed at the
+    # governing provision. Anchoring the section/rule enables named_provision_fetch +
+    # the named_provision_floor confidence rescue. Only sections/rules that ACTUALLY exist
+    # in the statute index + graph belong here (see scripts/check_corpus_coverage.py).
+    (re.compile(r"\b(tds|tax deducted at source|deduct(?:ed|ion)?\s+at\s+source)\b", re.I), "51", "66"),
+    (re.compile(r"\b(tcs|tax collected at source|collect(?:ed|ion)?\s+at\s+source)\b", re.I), "52", "67"),
+    (re.compile(r"\b(nrtp|non[-\s]?resident taxable person)\b", re.I), "27", None),
+    (re.compile(r"\b(credit note|debit note|\bcn\b|\bdn\b)\b", re.I), "34", "53"),
+    (re.compile(r"\b(composition (scheme|taxpayer|levy)|composite taxpayer)\b", re.I), "10", "62"),
+    (re.compile(r"\b(pay(?:ment)?\s+(?:of\s+)?(?:gst\s+)?(?:tax|liability)|electronic (?:cash|credit) ledger|how (?:to|do i) pay)\b", re.I), "49", "87"),
+    (re.compile(r"\brefund(?:s)?\s+(?:of|under|categories|types|to claim)\b", re.I), "54", "89"),
+    (re.compile(r"\b(due date(?:s)?[^.]*return|when[^.]*file[^.]*return)", re.I), "39", "61"),
+    (re.compile(r"\b(threshold[^.]*regist|who\s+(?:must|needs? to)\s+register|types? of registration)", re.I), "22", None),
+    (re.compile(r"\breverse charge (?:mechanism)?\b(?![^.]*e-?commerce)", re.I), "9(3)", None),
+    (re.compile(r"\b(annual return[^.]*late fee|gstr[-\s]?9c?[^.]*late fee|late fee[^.]*gstr[-\s]?9)\b", re.I), "47", "80"),
+    (re.compile(r"\binterest\s+on\s+(?:late|delayed)\s+payment\b", re.I), "50", None),
 ]
 
 

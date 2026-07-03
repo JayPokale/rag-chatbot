@@ -19,6 +19,22 @@ class _FakeLLM:
         raise AssertionError("offline verifier must not call the LLM")
 
 
+class _StrictSettings:
+    """Settings stub that forces strict (non-blend) verification — these tests pin the
+    strict 'every ungrounded claim is flagged' contract, independent of the live config's
+    generation.blend_mode (which relaxes the verifier to specifics-only)."""
+
+    def p(self, *keys, default=None):
+        if keys[-1:] == ("blend_mode",):
+            return False
+        return default
+
+
+def _strict(monkeypatch):
+    monkeypatch.setattr(verifier, "get_llm", lambda: _FakeLLM())
+    monkeypatch.setattr(verifier, "get_settings", lambda: _StrictSettings())
+
+
 def test_parse_unsupported_clean_json():
     assert _parse_unsupported('{"unsupported": []}') == []
     assert _parse_unsupported('{"unsupported": ["a claim", "b claim"]}') == ["a claim", "b claim"]
@@ -59,9 +75,40 @@ def test_verify_lexical_path_grounded(monkeypatch):
 
 
 def test_verify_lexical_path_flags_ungrounded(monkeypatch):
-    monkeypatch.setattr(verifier, "get_llm", lambda: _FakeLLM())
+    _strict(monkeypatch)
     ctx = "Section 17 lists blocked credits for motor vehicles."
     ans = "Exporters receive a sovereign zircon subsidy under maritime tariff schedule nine."
+    out = verify(ans, ctx)
+    assert out["ok"] is False
+    assert out["unsupported"]
+
+
+class _BlendSettings:
+    """Forces blend mode -> verifier polices ungrounded SPECIFICS only."""
+
+    def p(self, *keys, default=None):
+        if keys[-1:] == ("blend_mode",):
+            return True
+        return default
+
+
+def test_blend_mode_allows_uncited_framing(monkeypatch):
+    # general framing prose (no section/rate/date) is NOT flagged in blend mode
+    monkeypatch.setattr(verifier, "get_llm", lambda: _FakeLLM())
+    monkeypatch.setattr(verifier, "get_settings", lambda: _BlendSettings())
+    ctx = "Section 17 lists blocked credits for motor vehicles."
+    ans = "Think of this as your sales report that buyers rely on for their credit."
+    out = verify(ans, ctx)
+    assert out["ok"] is True
+    assert out["unsupported"] == []
+
+
+def test_blend_mode_still_flags_ungrounded_specific(monkeypatch):
+    # a SPECIFIC not in context (a rate) is still caught even in blend mode
+    monkeypatch.setattr(verifier, "get_llm", lambda: _FakeLLM())
+    monkeypatch.setattr(verifier, "get_settings", lambda: _BlendSettings())
+    ctx = "Section 17 lists blocked credits for motor vehicles."
+    ans = "A special 28% cess applies to every motor vehicle purchase under schedule four."
     out = verify(ans, ctx)
     assert out["ok"] is False
     assert out["unsupported"]
@@ -89,7 +136,7 @@ def test_verify_does_not_flag_honest_abstention(monkeypatch):
 
 
 def test_verify_still_flags_real_claim_beside_abstention(monkeypatch):
-    monkeypatch.setattr(verifier, "get_llm", lambda: _FakeLLM())
+    _strict(monkeypatch)
     ctx = "Section 17 lists blocked credits for motor vehicles."
     ans = ("The context provided does not cover depreciation. "
            "Exporters receive a sovereign zircon subsidy under maritime tariff nine.")

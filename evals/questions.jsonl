@@ -1,0 +1,49 @@
+{"q": "explain about Ineligible ITC? For what kind of purchases user can't availe ? What are the sections in it. What are the latest rules and amendments. In which return taxpayer need to submit those details", "expect_sections": ["17(5)"], "note": "ineligible ITC -> S17(5)"}
+{"q": "What is DRC 01 ? When will department issue DRC 01 to taxpayers?", "expect_rules": ["142"], "note": "DRC forms under rule 142"}
+{"q": "What is GStR 01 ? When a taxpayer need to file that?", "expect_sections": ["37"], "note": "outward supplies"}
+{"q": "what is u/s74", "expect_sections": ["74"], "note": "scorecard: qwen answered tangential S75"}
+{"q": "which return composite taxpayer need to file ? its frequency of filling and due date for filing ?", "expect_sections": ["10"], "note": "composition scheme"}
+{"q": "tell me about Gst Returns in brief & in concise way ?", "note": "conceptual"}
+{"q": "what is GST", "note": "conceptual definition"}
+{"q": "what is RCM and explain section sec 9(5)", "expect_sections": ["9(5)"], "note": "scorecard: qwen WRONG on 9(5)"}
+{"q": "How to Pay GST tax ?", "expect_sections": ["49"], "note": "payment"}
+{"q": "timelimits for sec 73", "expect_sections": ["73"], "note": "named section"}
+{"q": "how to pay Gst liability ?", "expect_sections": ["49"], "note": "payment"}
+{"q": "late fees for GSTR-09 and 9c?", "expect_sections": ["47"], "note": "late fee"}
+{"q": "Rule 14A of CGST Rules", "expect_rules": ["14A"], "note": "may be absent from 2025-04 bare law"}
+{"q": "What is TDS under GST?", "expect_sections": ["51"], "note": "scorecard: went general, S51 in corpus"}
+{"q": "GST Registration Process?", "expect_sections": ["25"], "note": "registration procedure"}
+{"q": "I applied for Gst Registation , i got GST Reg 03 , what is GST Reg 03 ?", "note": "REG-03 form"}
+{"q": "i have GST liability of Rs.18,000 .How can i pay ?", "expect_sections": ["49"], "note": "payment"}
+{"q": "Can i pay GST amount through UPI or netbanking ?", "expect_sections": ["49"], "note": "payment modes"}
+{"q": "supply definition", "expect_sections": ["7"], "note": "S7 known-missing until re-ingest"}
+{"q": "F.y 2022-23 what are the rates ammended", "note": "rate notifications likely absent"}
+{"q": "how many types of registrations are there in GST", "expect_sections": ["22", "24", "25"], "note": "registration"}
+{"q": "explain rule 42 & also calculation", "expect_rules": ["42"], "note": "named rule"}
+{"q": "what is section 50 of gst", "expect_sections": ["50"], "note": "named section"}
+{"q": "Time limit to issue notice under section 74A of CGST Act,2017?", "expect_sections": ["74A"], "note": "scorecard: qwen DENIED 74A exists"}
+{"q": "explain categories of refunds to claim in gst", "expect_sections": ["54"], "note": "refunds"}
+{"q": "Types of Registration for Tax Deductor", "expect_sections": ["51"], "note": "TDS deductor"}
+{"q": "Impact on Pricing of Outward Supplies Exempt from Tax", "note": "conceptual"}
+{"q": "Pls Explain Registration procedure for TDS", "expect_sections": ["51"], "note": "TDS registration"}
+{"q": "Please expalin about Non resident taxable person?", "expect_sections": ["27"], "note": "NRTP"}
+{"q": "Who is NRTP?", "expect_sections": ["27"], "note": "scorecard: qwen FABRICATED tourist scheme"}
+{"q": "explain TCS provisions", "expect_sections": ["52"], "note": "TCS"}
+{"q": "what is the threshold limit for registering under GST?", "expect_sections": ["22"], "note": "threshold"}
+{"q": "what is section 17(5)", "expect_sections": ["17(5)"], "note": "named"}
+{"q": "What is GSTR3B?", "note": "form summary"}
+{"q": "what are covered in section 17(5)", "expect_sections": ["17(5)"], "note": "named"}
+{"q": "What are the Fields Contains In Form REG01", "note": "REG-01 form fields"}
+{"q": "what are the due dates for all GST returns?", "expect_sections": ["39"], "note": "returns due dates"}
+{"q": "Gst rules for e-commerce transactions", "expect_sections": ["9(5)", "52"], "note": "ecommerce"}
+{"q": "Types of Refunds under GST", "expect_sections": ["54"], "note": "refunds"}
+{"q": "Does section 73 & 74 subsumed to section 74A", "expect_sections": ["74A", "73", "74"], "note": "multi-hop"}
+{"q": "explain DRC series of forms", "expect_rules": ["142"], "note": "DRC forms"}
+{"q": "Implications for incorrect issuance of invoice for export of services and claim of refund of input tax credit on the basis of such export of service related invoices", "note": "complex"}
+{"q": "in which form gst registration has to be applied", "expect_sections": ["25"], "note": "REG-01"}
+{"q": "Can i file gstr 3b without filing gstr 1", "note": "procedural"}
+{"q": "explain place of supply in case of movement of goods", "note": "IGST place of supply"}
+{"q": "timelimit to issue credit note against b2b invoice", "expect_sections": ["34"], "note": "credit note"}
+{"q": "what are the goods liable for RCM under section 9(3)?", "expect_sections": ["9(3)"], "note": "named RCM"}
+{"q": "what is section 34(2) of gst", "expect_sections": ["34"], "note": "credit/debit note"}
+{"q": "what is section 16 covered in gst", "expect_sections": ["16"], "note": "ITC eligibility"}

@@ -5,11 +5,14 @@ whole app runs from one process. In dev, run `npm run dev` (Vite proxies API cal
 """
 from __future__ import annotations
 
+import os
+import time as _time_mod
+from collections import deque
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -22,13 +25,51 @@ from ..vectorstore import get_ref_store, get_store
 # in-memory store and lose all indexed data. Qdrant server mode lifts this constraint.
 app = FastAPI(title="GST RAG", version="0.2.0")
 
-# Permissive CORS — dev convenience (Vite on :5173 hitting :8000 directly).
+# CORS: default permissive for dev (Vite on :5173), but restrict in production by setting
+# CORS_ORIGINS to a comma-separated allowlist (4.6 — a wildcard next to cookie auth is a
+# CSRF footgun on a public deployment).
+_cors = os.getenv("CORS_ORIGINS", "*")
+_origins = ["*"] if _cors.strip() == "*" else [o.strip() for o in _cors.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_origins,
+    allow_credentials=_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# --- rate limiting (4.1): in-memory per-IP token window, no extra dependency. Guards the
+# cost-DoS surface (each /query burns LLM tokens). RATE_LIMIT_PER_MIN=0 disables it. For a
+# single-node demo this is enough; multi-node needs a shared store (Redis). ---
+_RATE_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "60"))
+_rate_hits: dict[str, deque] = {}
+
+
+@app.middleware("http")
+async def _rate_limit(request, call_next):
+    if _RATE_PER_MIN > 0 and request.url.path.startswith(("/query", "/feedback")):
+        ip = request.client.host if request.client else "unknown"
+        now = _time_mod.monotonic()
+        dq = _rate_hits.setdefault(ip, deque())
+        while dq and now - dq[0] > 60.0:
+            dq.popleft()
+        if len(dq) >= _RATE_PER_MIN:
+            return JSONResponse({"detail": "rate limit exceeded, slow down"}, status_code=429)
+        dq.append(now)
+    return await call_next(request)
+
+
+def _guard_embedder() -> None:
+    """503 on retrieval routes when the embedder silently fell back to hash vectors (3 /
+    the historical P0) — a demo that lies is worse than one that's down. ALLOW_FAKE_EMBEDDER
+    keeps local/dev runs working without the ML deps."""
+    if os.getenv("ALLOW_FAKE_EMBEDDER", "").lower() in ("1", "true", "yes"):
+        return
+    from ..embeddings import get_embedder
+    if not get_embedder().is_real:
+        raise HTTPException(503, "retrieval unavailable: embedder in hash-fallback mode "
+                                 "(install requirements-ml.txt or set ALLOW_FAKE_EMBEDDER=true)")
 
 _FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
@@ -43,6 +84,14 @@ def _bootstrap_corpus() -> None:
     """
     from ..health import enforce_real_models
     enforce_real_models()  # no-op unless REQUIRE_REAL_MODELS=true
+
+    # 4.1: refuse to boot a production deployment still using the shipped default secret
+    # (an attacker who knows it can forge session cookies). Dev (APP_ENV != production) is
+    # unaffected. Only relevant when auth is enabled (APP_PASSWORD set).
+    if (os.getenv("APP_ENV", "").lower() == "production" and _auth_enabled()
+            and _auth_conf()[2] == "gst-demo-change-this-secret"):
+        raise RuntimeError("refusing to start: APP_SECRET is the shipped default in "
+                           "production — set a strong APP_SECRET.")
 
     import json
 
@@ -224,6 +273,7 @@ def metrics() -> dict:
 @app.post("/query", response_model=Answer)
 def query(body: QueryIn) -> Answer:
     _validate_request(body)
+    _guard_embedder()
     import time as _time
     from ..obs import record
     t = _time.perf_counter()
@@ -241,13 +291,26 @@ def query_stream(body: QueryIn) -> StreamingResponse:
     verified answer, citations and confidence. See pipeline.answer_query_stream.
     """
     _validate_request(body)  # validate before building StreamingResponse so 413 is plain JSON
+    _guard_embedder()
     import json
 
     hist = [m.model_dump() for m in body.history]
 
+    import time as _time
+    from ..obs import record
+    t0 = _time.perf_counter()
+
     def _events():
         try:
             for ev in answer_query_stream(body.query, hist):
+                # 2.3: record the SLO on the final event so /metrics sees streaming
+                # traffic (the endpoint real users hit) — not just the /query route.
+                if ev.get("type") == "final":
+                    ans = ev.get("answer") or {}
+                    record(ans.get("route", "unknown"),
+                           (_time.perf_counter() - t0) * 1000,
+                           bool(ans.get("abstained")),
+                           (ans.get("text") or "").lstrip().startswith("[STUB"))
                 yield f"data: {json.dumps(ev)}\n\n"
         except Exception as e:  # pragma: no cover
             yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"

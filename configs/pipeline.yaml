@@ -164,9 +164,16 @@ cache:
 
 generation:
   temperature: 0.1
+  # blend_mode: produce ONE answer that weaves the official sources with the model's own
+  # general GST knowledge (instead of a strict cited block + a separate fenced supplement).
+  # Specific facts (section/rate/date/form) must still be cited from context and ARE verified
+  # (the verifier runs specifics-only); general framing flows as uncited prose. When on, the
+  # general_supplement step below is skipped (the blend already merges own-knowledge).
+  blend_mode: true
   # fix B: append a FENCED "ℹ General context" note (model's own knowledge) after a
   # grounded answer, kept strictly separate from the cited claims. +1 small-model call on
   # grounded provision/procedural answers only; drops the note if it leaks a section/rate.
+  # IGNORED while blend_mode is on (kept for the non-blend fallback path).
   general_supplement: true
   supplement_temperature: 0.3
   supplement_max_tokens: 220
@@ -180,6 +187,11 @@ generation:
   # model to wrongly cite. Applied to the SAME hit list that feeds citations, so [n]
   # numbering stays consistent.
   context_max_blocks: 5     # hard cap on context blocks (was effectively rerank_top_n=6)
+  insufficient_retry: true  # when the model declines ("sources don't cover this") but we're
+                            #   confident (>=0.55) and more chunks were retrieved than fed,
+                            #   widen the context once and regenerate before the parametric
+                            #   fallback. Code: pipeline._looks_insufficient retry block.
+  retry_max_blocks: 8       # context-block cap for that single widened retry.
   context_min_rel: 0.35     # drop a chunk scoring below this fraction of the TOP rerank
                             #   score (the relevance tail that bloats answers). The top hit
                             #   is always kept. 0.0 disables the floor.

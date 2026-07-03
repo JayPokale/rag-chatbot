@@ -125,6 +125,50 @@ def _merge_named_provisions(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
         return hits
 
 
+def _ensure_named_present(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
+    """Named-section precision (1.4): when the query named a section/rule but NO exact
+    match survived into the final context (the u/s74 -> §75 miss), reserve one slot for it
+    — replace the lowest-scored kept hit with the exact-named chunk from the graph. We do
+    NOT force it to rank 0: a tangential mention must not hijack the lead; presence in
+    context + names_top_provision's confidence floor is what matters. No-op when nothing is
+    named, an exact match is already present, or the graph lacks the node (logged)."""
+    if qa is None:
+        return hits
+    secs = set(getattr(qa, "sections", []) or [])
+    rules = set(getattr(qa, "rules", []) or [])
+    if not (secs or rules):
+        return hits
+    try:
+        from .reranker import _ref_level
+        if any(_ref_level(h.chunk, secs, rules) == 2 for h in hits):
+            return hits  # exact named provision already in context
+        from ..graph import canon_ref, get_graph
+        from ..vectorstore import get_store
+        keys = [canon_ref(f"section {s}") for s in secs] + [canon_ref(f"rule {r}") for r in rules]
+        graph = get_graph()
+        ids = graph.chunk_ids_for(keys)
+        if not ids:
+            # The named-fetch guarantee depends on the graph; a missing node silently
+            # disables it. WARN (not debug) so corpus/graph gaps are visible.
+            log.warning("named provision %s has no graph node; precision guarantee inactive", keys)
+            return hits
+        have = {h.chunk.chunk_id for h in hits}
+        fetch_ids = [c for c in ids if c not in have]
+        if not fetch_ids:
+            return hits
+        extra = get_store().get_by_ids(fetch_ids[:1])
+        if not extra:
+            return hits
+        if not hits:
+            return extra
+        # replace the lowest-scored kept hit so the context size is unchanged
+        keep = sorted(hits, key=lambda h: float(h.score), reverse=True)[:-1]
+        return keep + extra
+    except Exception as e:
+        log.debug("named-present reservation skipped: %s", e)
+        return hits
+
+
 def retrieve(
     query: str,
     flt: Any,
@@ -170,6 +214,7 @@ def retrieve(
                 expanded = mmr_select(expanded, k=top_n, lam=lam)
             else:
                 expanded = _diversify(expanded, max_per=3, limit=top_n)
+        expanded = _ensure_named_present(qa, expanded)
         return expanded
 
     # --- deep=True: multi_hop cross-reference expansion ---

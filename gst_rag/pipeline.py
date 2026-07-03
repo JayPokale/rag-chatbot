@@ -116,8 +116,11 @@ def _looks_insufficient(text: str) -> bool:
 # model's own-knowledge context (below). Markdown rule + labelled, so the UI renders a
 # clear separation and the reader always knows which part is sourced.
 _SUPPLEMENT_HEADER = (
-    "\n\n---\n\nℹ️ *General context* — added from the model's own knowledge, **not** from "
-    "the cited sources above. Verify any specifics against CBIC or a GST professional.\n\n"
+    "\n\n---\n\n**ℹ️ Extra background (general knowledge)**\n\n"
+    "The answer above comes from the official GST documents. The note below is added "
+    "general explanation to give more context — it is **not** taken from those documents, "
+    "so please double-check any section numbers, rates, or dates on the CBIC / GST portal "
+    "or with a GST professional.\n\n"
 )
 
 
@@ -128,23 +131,46 @@ _GENERAL_BANNER = (
 )
 
 
-def _general_fallback_answer(query: str, qa, route_name: str, confidence: float):
+# A parametric (closed-book) fallback can invent section/rule/form numbers it never
+# retrieved (the Q30 "Non-Resident Tourist Refund Scheme" class). Numbers here came from
+# model memory, not the corpus, so append a single warning rather than silently trusting.
+_UNSOURCED_SPECIFIC = _re.compile(r"\b(?:section|sec\.?|rule)\s*\d|GSTR[-\s]?\d", _re.I)
+_SPECIFICS_WARNING = (
+    "\n\n⚠ Any section, rule, or form numbers above came from the model's general "
+    "knowledge, not the official documents — verify them on the CBIC / GST portal before "
+    "relying on them."
+)
+
+
+def _flag_unsourced_specifics(body: str) -> str:
+    """Append a warning when a closed-book fallback answer names specific provisions/forms
+    (which, having no retrieved context, are unsourced). No-op when the answer names none."""
+    if body and _UNSOURCED_SPECIFIC.search(body):
+        return body + _SPECIFICS_WARNING
+    return body
+
+
+def _general_fallback_answer(query: str, qa, route_name: str, confidence: float, hits=None):
     """Assistant-style fallback for when grounded retrieval can't answer a general /
     conceptual question — so the bot replies like a chatbot instead of dead-ending on
-    "insufficient source". Returns an Answer (route="general", clearly labelled, no
-    citations) or None when the fallback is disabled / no live LLM answered (caller then
-    abstains). Rate + computation never reach here; they abstain earlier and stay exact."""
+    "insufficient source". When `hits` are supplied (1.1) the answer is generated OPEN-BOOK
+    from those low-confidence chunks instead of pure memory. Returns an Answer
+    (route="general", clearly labelled, no citations) or None when the fallback is disabled
+    / no live LLM answered (caller then abstains). Rate + computation never reach here; they
+    abstain earlier and stay exact."""
     s = get_settings()
     if not s.p("general_fallback", "enabled", default=True):
         return None
     try:
         from .llm.generate import general_answer
-        body = general_answer(query)
+        body = general_answer(query, hits=hits)
     except Exception as e:  # never break the pipeline on the fallback path
         log.warning("general fallback error (%s); abstaining instead", e)
         return None
     if _is_stub(body) or not body.strip():
         return None  # no live LLM -> a stub general answer is useless; abstain instead
+    if not hits:  # closed-book: any specifics are unsourced. Open-book: excerpts back them.
+        body = _flag_unsourced_specifics(body)
     return Answer(
         query=query, route="general", text=_GENERAL_BANNER + body,
         confidence=confidence, abstained=False,
@@ -154,13 +180,15 @@ def _general_fallback_answer(query: str, qa, route_name: str, confidence: float)
     )
 
 
-def _orchestrated_fallback(query: str, qa, route_name: str, confidence: float):
+def _orchestrated_fallback(query: str, qa, route_name: str, confidence: float, hits=None):
     """Tier-2 escalation entrypoint used at every abstain/miss site: official-domain web
-    (when enabled + fact-seeking) -> general knowledge. Degrades to the general fallback
-    when the web tool is off (default), so behaviour is unchanged until web is enabled."""
+    (when enabled + fact-seeking) -> general knowledge. `hits` (1.1) are forwarded so the
+    general tier answers open-book from the low-confidence chunks. Degrades to the general
+    fallback when the web tool is off (default), so behaviour is unchanged until web is
+    enabled."""
     from .orchestration import orchestrate_fallback
     return orchestrate_fallback(query, qa, route_name, confidence,
-                                general_fn=_general_fallback_answer)
+                                general_fn=_general_fallback_answer, hits=hits)
 
 
 def _reranked() -> bool:
@@ -394,7 +422,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         text = chitchat_reply(standalone, history)
         ans = Answer(query=query, route="chitchat", text=text,
                      confidence=1.0, abstained=False, disclaimer="")
-        audit(query, {"route": "chitchat"})
+        audit(clean_query, {"route": "chitchat"})
         return ans
 
     # --- ambiguity: a bare topic ("ITC", "refund") -> ask ONE clarifying question
@@ -403,7 +431,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     from .query.clarify import detect_ambiguity
     amb = detect_ambiguity(qa, history)
     if amb:
-        audit(query, {"route": "clarify", "topic": amb["question"]})
+        audit(clean_query, {"route": "clarify", "topic": amb["question"]})
         return Answer(query=query, route="clarify", text=amb["question"],
                       confidence=1.0, abstained=False,
                       clarify_options=amb["chips"], disclaimer="")
@@ -415,7 +443,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         cached = get_cache().get(qa.normalized, _cache_meta(qa, r.value))
         if cached:
             cached.route = "cache"
-            audit(query, {"route": "cache", "hit": True})
+            audit(clean_query, {"route": "cache", "hit": True})
             return cached
 
     # --- rate route: structured SQL, exact ---
@@ -428,10 +456,10 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
             # revised at the 47th Council meeting; verify on CBIC") instead of dead-ending.
             fb = _orchestrated_fallback(query, qa, "rate", ans.confidence)
             if fb is not None:
-                audit(query, {"route": "general", "fallback": "rate_miss"})
+                audit(clean_query, {"route": "general", "fallback": "rate_miss"})
                 return fb
             ans.text = s.p("confidence", "abstain_message", default="Insufficient source.")
-        audit(query, {"route": "rate", "confidence": ans.confidence, "abstained": ans.abstained})
+        audit(clean_query, {"route": "rate", "confidence": ans.confidence, "abstained": ans.abstained})
         _maybe_cache(ans, qa)
         return ans
 
@@ -442,7 +470,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         ans = answer_computation(qa)
         if ans is not None:
             ans.query = query  # keep the user's original text for display
-            audit(query, {"route": "computation", "confidence": ans.confidence})
+            audit(clean_query, {"route": "computation", "confidence": ans.confidence})
             return ans
         # operands not confidently extractable -> fall back to provision retrieval
         r = Route.provision
@@ -465,9 +493,9 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
           abstained=abstain, reference_dominated=ref_dom)
 
     if abstain:
-        fb = _orchestrated_fallback(query, qa, route_name, confidence)
+        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits)
         if fb is not None:
-            audit(query, {"route": "general", "confidence": confidence,
+            audit(clean_query, {"route": "general", "confidence": confidence,
                           "fallback": "low_confidence"})
             return fb
         ans = Answer(
@@ -476,11 +504,12 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
             confidence=confidence, abstained=True,
             as_of=str(qa.as_of) if qa.as_of else None,
         )
-        audit(query, {"route": route_name, "confidence": confidence, "abstained": True})
+        audit(clean_query, {"route": route_name, "confidence": confidence, "abstained": True})
         return ans
 
     # --- definition linking (6.B): append §2 definition chunks to context ---
     hits = _append_definitions(hits, qa)
+    all_hits = hits  # keep the full pool for the insufficient-context retry (1.2)
     # Tier-1: trim to the most-relevant chunks BEFORE generate + cite (same list, so [n]
     # numbering stays consistent and the answer isn't padded with tangential provisions).
     hits = _select_context_hits(hits)
@@ -491,13 +520,29 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     trace(query_id, "generate", ms=round((t0() - _ts) * 1000, 1),
           tokens=len(text.split()))
 
+    # Retry-before-surrender (1.2): a single "sources don't cover this" decline used to
+    # discard a high-confidence grounded answer forever. When we're reasonably confident
+    # AND there are more retrieved chunks than we fed the model, widen the context once and
+    # regenerate before falling back to the parametric answer.
+    if (not _is_stub(text) and _looks_insufficient(text)
+            and s.p("generation", "insufficient_retry", default=True)
+            and confidence >= 0.55 and len(all_hits) > len(hits)):
+        wide_n = int(s.p("generation", "retry_max_blocks", default=8))
+        wide_hits = all_hits[:wide_n]
+        _ts = t0()
+        text2, ctx2 = generate_answer(qa.normalized, wide_hits)
+        trace(query_id, "insufficient_retry", ms=round((t0() - _ts) * 1000, 1),
+              blocks=len(wide_hits), recovered=not _looks_insufficient(text2))
+        if not _is_stub(text2) and not _looks_insufficient(text2):
+            hits, text, ctx = wide_hits, text2, ctx2
+
     # If the model declined because the retrieved sources don't cover the question,
     # return a clean scoped abstain instead of a verbose non-answer with irrelevant
     # citations (the "tax rates 2017 -> cites §132" problem).
     if not _is_stub(text) and _looks_insufficient(text):
-        fb = _orchestrated_fallback(query, qa, route_name, confidence)
+        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits)
         if fb is not None:
-            audit(query, {"route": "general", "confidence": confidence,
+            audit(clean_query, {"route": "general", "confidence": confidence,
                           "fallback": "insufficient_context"})
             return fb
         ans = Answer(
@@ -510,7 +555,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
             confidence=confidence, abstained=True,
             as_of=str(qa.as_of) if qa.as_of else None,
         )
-        audit(query, {"route": route_name, "abstained": True, "reason": "insufficient_context"})
+        audit(clean_query, {"route": route_name, "abstained": True, "reason": "insufficient_context"})
         return ans
 
     # --- verify (conditional — skips the 2nd 70B pass when confidence is high) ---
@@ -547,7 +592,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
             confidence=confidence, abstained=True,
             as_of=str(qa.as_of) if qa.as_of else None,
         )
-        audit(query, {"route": route_name, "abstained": True, "pol": pol_reasons})
+        audit(clean_query, {"route": route_name, "abstained": True, "pol": pol_reasons})
         return ans
     if pol_reasons:  # warn-level: answer stands, caution appended
         text += "\n\n⚠ " + "; ".join(pol_reasons) + "."
@@ -556,7 +601,10 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     # The cited answer stays strict (statute only); the model's own knowledge is added
     # AFTER it, behind a visible "not from cited sources" boundary, so the two never blur.
     # Gated to a real, verifier-ok grounded answer (no supplement on flags/abstains).
+    # SKIPPED in blend_mode: the blended prompt already weaves own-knowledge into `text`,
+    # so a second fenced supplement would duplicate it.
     if (s.p("generation", "general_supplement", default=False)
+            and not s.p("generation", "blend_mode", default=False)
             and route_name in ("provision", "procedural")
             and not _is_stub(text) and vr.get("ok")):
         supp = general_supplement(qa.normalized, text)
@@ -572,7 +620,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         confidence=confidence, debated=debated,
         as_of=str(qa.as_of) if qa.as_of else None,
     )
-    audit(query, {
+    audit(clean_query, {
         "route": route_name, "confidence": confidence, "debated": debated,
         "verifier": vr["method"], "verifier_ok": vr["ok"],
         "cited": [c.label for c in citations],
@@ -607,7 +655,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         return ev
 
     from .query.security import scan_input
-    clean_query, _sec = scan_input(query)
+    clean_query, sec = scan_input(query)
     standalone = condense(clean_query, history)
     standalone = normalize_query(standalone)   # fix B: gated typo/grammar repair (no-op if clean)
     yield _status("reading", "Reading your question…")
@@ -639,7 +687,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         text = chitchat_reply(standalone, history)
         ans = Answer(query=query, route="chitchat", text=text,
                      confidence=1.0, abstained=False, disclaimer="")
-        audit(query, {"route": "chitchat"})
+        audit(clean_query, {"route": "chitchat"})
         yield {"type": "meta", "route": "chitchat", "confidence": 1.0,
                "abstained": False}
         yield _final(ans)
@@ -652,7 +700,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         ans = Answer(query=query, route="clarify", text=amb["question"],
                      confidence=1.0, abstained=False,
                      clarify_options=amb["chips"], disclaimer="")
-        audit(query, {"route": "clarify"})
+        audit(clean_query, {"route": "clarify"})
         yield {"type": "meta", "route": "clarify", "confidence": 1.0, "abstained": False}
         yield _final(ans)
         return
@@ -664,7 +712,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         cached = get_cache().get(qa.normalized, _cache_meta(qa, r.value))
         if cached:
             cached.route = "cache"
-            audit(query, {"route": "cache", "hit": True})
+            audit(clean_query, {"route": "cache", "hit": True})
             yield {"type": "meta", "route": "cache", "confidence": cached.confidence,
                    "abstained": cached.abstained}
             yield _final(cached)
@@ -679,13 +727,13 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         if ans.abstained:
             fb = _orchestrated_fallback(query, qa, "rate", ans.confidence)
             if fb is not None:
-                audit(query, {"route": "general", "fallback": "rate_miss"})
+                audit(clean_query, {"route": "general", "fallback": "rate_miss"})
                 yield {"type": "meta", "route": "general", "confidence": fb.confidence,
                        "abstained": False}
                 yield _final(fb)
                 return
             ans.text = s.p("confidence", "abstain_message", default="Insufficient source.")
-        audit(query, {"route": "rate", "confidence": ans.confidence, "abstained": ans.abstained})
+        audit(clean_query, {"route": "rate", "confidence": ans.confidence, "abstained": ans.abstained})
         _maybe_cache(ans, qa)
         yield {"type": "meta", "route": "rate", "confidence": ans.confidence,
                "abstained": ans.abstained}
@@ -700,7 +748,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         ans = answer_computation(qa)
         if ans is not None:
             ans.query = query
-            audit(query, {"route": "computation", "confidence": ans.confidence})
+            audit(clean_query, {"route": "computation", "confidence": ans.confidence})
             yield {"type": "meta", "route": "computation", "confidence": ans.confidence,
                    "abstained": False}
             yield _final(ans)
@@ -726,12 +774,12 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
 
     if not hits or should_abstain(confidence, reference_dominated=reference_dominated(hits)):
         # assistant fallback for general/conceptual questions before a hard abstain
-        fb = _orchestrated_fallback(query, qa, route_name, confidence)
+        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits)
         if fb is not None:
             yield {"type": "meta", "route": "general", "confidence": confidence,
                    "abstained": False}
             yield _status("general", "Answering from general GST knowledge…")
-            audit(query, {"route": "general", "confidence": confidence,
+            audit(clean_query, {"route": "general", "confidence": confidence,
                           "fallback": "low_confidence"})
             yield _final(fb)
             return
@@ -742,7 +790,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
             text=s.p("confidence", "abstain_message", default="Insufficient authoritative source."),
             confidence=confidence, abstained=True, as_of=as_of,
         )
-        audit(query, {"route": route_name, "confidence": confidence, "abstained": True})
+        audit(clean_query, {"route": route_name, "confidence": confidence, "abstained": True})
         yield _final(ans)
         return
 
@@ -764,6 +812,17 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         yield {"type": "token", "text": tok}
     text = "".join(parts)
 
+    # Parity with the non-stream path (1.8): if the draft was a "sources don't cover this"
+    # decline, the authoritative `final` event carries the open-book fallback instead of the
+    # non-answer. The streamed draft already went out live (documented as unverified).
+    if not _is_stub(text) and _looks_insufficient(text):
+        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits)
+        if fb is not None:
+            audit(clean_query, {"route": "general", "confidence": confidence,
+                                "fallback": "insufficient_context", "security": sec})
+            yield _final(fb)
+            return
+
     # --- verify (conditional — skips the 2nd 70B pass when confidence is high) ---
     yield _status("verify", "Verifying the answer against the sources…")
     vr = _verify_maybe(text, ctx, confidence)
@@ -781,9 +840,29 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         note += [f"  • {claim}" for claim in vr.get("unsupported", [])[:3]]
         text += "\n".join(note)
 
+    # --- POL gate (1.8 parity): stale / not-yet-effective cited law -> abstain; warn-level
+    # appends a caution. Was MISSING from the stream path (frontend never got this check). ---
+    from .verify import pol_check
+    pol_ok, pol_reasons, pol_sev = pol_check(hits, qa, has_citations=bool(citations))
+    if pol_sev == "block":
+        ans = Answer(
+            query=query, route=route_name,
+            text=s.p("confidence", "abstain_message", default="Insufficient authoritative source.")
+                 + " (The provisions found are not valid law for the requested date: "
+                 + "; ".join(pol_reasons) + ".)",
+            confidence=confidence, abstained=True, as_of=as_of,
+        )
+        audit(clean_query, {"route": route_name, "abstained": True, "pol": pol_reasons})
+        yield _final(ans)
+        return
+    if pol_reasons:
+        text += "\n\n⚠ " + "; ".join(pol_reasons) + "."
+
     # fix B: fenced general-knowledge supplement (parity with answer_query); streamed as a
     # trailing block so the UI shows it under the visible "not from cited sources" rule.
+    # SKIPPED in blend_mode (own-knowledge already woven into the streamed answer).
     if (s.p("generation", "general_supplement", default=False)
+            and not s.p("generation", "blend_mode", default=False)
             and route_name in ("provision", "procedural")
             and not _is_stub(text) and vr.get("ok")):
         supp = general_supplement(qa.normalized, text)
@@ -792,15 +871,20 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
             text += block
             yield {"type": "token", "text": block}
 
+    # --- output scan (1.8 parity): redact PII leaked into the answer; was MISSING here ---
+    from .query.security import scan_output
+    text, _out_report = scan_output(text)
+
     ans = Answer(
         query=query, route=route_name, text=text, citations=citations,
         confidence=confidence, debated=debated, as_of=as_of,
     )
-    audit(query, {
+    audit(clean_query, {
         "route": route_name, "confidence": confidence, "debated": debated,
         "verifier": vr["method"], "verifier_ok": vr["ok"],
         "cited": [c.label for c in citations],
         "chunks": [h.chunk.chunk_id for h in hits],
+        "security": sec, "pol": pol_sev,
     })
     _maybe_cache(ans, qa)
     yield _final(ans)

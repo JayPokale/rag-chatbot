@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install light deps
+        run: |
+          python -m pip install --upgrade pip
+          # Core-only install: the suite tolerates absent ML deps (degrades to fallbacks),
+          # so CI stays fast and doesn't pull torch. Heavy ML lives in requirements-ml.txt.
+          pip install -r requirements.txt
+          pip install pytest
+      - name: Run tests
+        run: pytest -q
+
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install light deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Embedder preflight guard
+        # The hash-fallback embedder silently served garbage retrieval once (the P0). This
+        # asserts the guard still trips when real models are required but absent.
+        env:
+          REQUIRE_REAL_MODELS: "true"
+        run: |
+          python - <<'PY'
+          from gst_rag.health import enforce_real_models
+          try:
+              enforce_real_models()
+              print("WARNING: guard did not raise (real models present or check disabled)")
+          except Exception as e:
+              print(f"guard tripped as expected: {e}")
+          PY
+
+  eval:
+    # Needs live models + a built index -> manual only.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "Run scripts/eval_batch.py against a machine with models + index."

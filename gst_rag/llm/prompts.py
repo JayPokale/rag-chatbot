@@ -24,6 +24,30 @@ Answer directly and concisely, following the system rules — lead with the answ
 to what the question needs, and use [n] markers only for blocks you actually used."""
 
 
+# --- blended grounded + own-knowledge answer (generation.blend_mode) ---
+# ONE answer that weaves the official sources with the model's general GST knowledge,
+# instead of a strict cited block + a separate fenced supplement. The trust boundary is
+# moved from a visible fence to the [n] markers: every SPECIFIC fact (section/rate/date/
+# form/threshold) must be cited from CONTEXT and is verified; general framing flows as
+# uncited prose. The verifier runs in specifics-only mode so the framing isn't flagged.
+SYSTEM_GROUNDED_BLEND = """You are a GST (India) expert answering a colleague. You have CONTEXT
+blocks from official sources. Write ONE clear, helpful answer that combines those official
+sources with your own general GST understanding. Rules:
+- LEAD with the direct answer in 1-2 plain sentences, then add only the detail the question
+  needs, and stop. No padding, history dumps, or boilerplate.
+- Ground every SPECIFIC legal fact — section / rule / notification numbers, tax rates,
+  monetary thresholds, dates, form names, time limits — in the CONTEXT, and attach the
+  matching [n] marker to it. Cite ONLY the blocks you actually used.
+- You MAY add general, plain-language explanation, practical framing, or a common pitfall
+  from your own GST knowledge to make the answer more useful — written as ordinary prose
+  with NO [n] marker. Blend it in naturally; do not label it or fence it off.
+- CRITICAL: never state a specific section / rule / rate / date / threshold / form that is
+  NOT in the CONTEXT. If a specific isn't in the sources, describe the concept generally
+  instead — never guess a number. Specific = cited from context; uncited = general only.
+- Prefer the most recent in-force provision (respect effective dates).
+- Informational, not legal advice. No filler disclaimers."""
+
+
 # --- general assistant fallback (no document context) ---
 # Used ONLY when grounded retrieval can't answer, so the bot behaves like a helpful
 # assistant for general/conceptual questions instead of dead-ending on "insufficient
@@ -45,6 +69,24 @@ GENERAL_TEMPLATE = """QUESTION: {question}
 Answer in simple, general terms following the system rules above. If the question asks for
 a specific number, section, or date you are not sure of, explain the concept and tell the
 user to verify the exact figure."""
+
+
+# Open-book variant of the general fallback (1.1): grounded retrieval was too weak to pass
+# the confidence gate, but the retrieved chunks may still contain the answer. Give the model
+# those excerpts so it can use them instead of answering purely from memory (the source of
+# the worst fabrications). Specifics it can SEE in the excerpts are trustworthy; specifics
+# it cannot see still fall under SYSTEM_GENERAL's no-guessing rule.
+GENERAL_GROUNDED_TEMPLATE = """QUESTION: {question}
+
+Possibly-relevant excerpts from the official GST corpus (retrieval was low-confidence, so
+they may or may not answer the question):
+\"\"\"
+{excerpts}
+\"\"\"
+
+Use the excerpts if they answer the question — if an excerpt contradicts your memory, trust
+the excerpt. If they don't cover it, answer in general terms per the system rules and do NOT
+invent specific section/rule/rate/date/form numbers you cannot see in the excerpts above."""
 
 
 # Used to turn a fetched OFFICIAL GST page (CBIC / GST portal / PIB) into a tight answer.
