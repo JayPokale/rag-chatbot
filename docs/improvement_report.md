@@ -122,6 +122,34 @@ Local smoke (RERANK_DEVICE=cuda, pre-reingest index):
 | what is section 9(5) | route `general`, LLM memory | §9 chunk in top-3, grounded |
 | what is section 64 | cited Rule 99 | still misses (§64 body not in old index — needs re-ingest) |
 
+## Response-quality pass (index-independent, 2026-07-03 evening)
+
+- **Reserved-chunk eviction bug**: graph-fetched hits carry `score=0.0`, so the exact
+  named chunk `_ensure_named_present` reserves was immediately dropped by the context
+  trimmer's relevance floor (`context_min_rel × top`). The reservation now inherits the
+  replaced hit's score and actually reaches generation.
+- **Definitional chapeau fetch**: "what is / explain §N" now pulls the provision's
+  opening chunk into the rerank pool even when a marginal sub-clause of the same section
+  is already present (the "u/s 74 → appellate clause" class). Gap-only behaviour is
+  unchanged for non-definitional queries.
+- **Insufficient-context retry, upgraded**: the widened retry now injects the FULL
+  named-provision chunk set (subsection-preferred, up to 12/section) — and the stream
+  path got the same retry + the honest corpus-absence abstain (previously, with the
+  fallback dead, a "sources don't cover this" draft would have shipped as the final).
+- **Web tier non-answer suppression**: a fetched official page whose summary says "the
+  source does not contain/answer…" now returns None and falls through to the honest
+  abstain — verified live: "Rule 14A of CGST Rules" → *"not present in the indexed
+  document collection"* instead of a banner-wrapped nothing.
+- **"what is GST" anchor** → §9 (charging section), so the flagship demo question
+  grounds instead of abstaining (fully effective after re-ingest de-pollutes `s9`).
+- Prompt: definitional answers must lead with the provision's main rule, not a marginal
+  sub-clause.
+
+Live spot-checks (old index, Groq throttled): grounded §74/§9(5) answers with correct
+single-source citations and no model-knowledge framing; Rule 14A → honest abstain.
+Content completeness for drifted/collided provisions (§73 time limits, §9(5) e-commerce
+text) remains gated on the A100 re-ingest — the code path is ready.
+
 ### Results (post-reingest) — RUN ON THE SERVER
 
 After `FRESH=1 bash scripts/server_ingest.sh` on the A100 node:

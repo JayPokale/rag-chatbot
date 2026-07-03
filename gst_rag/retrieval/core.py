@@ -132,6 +132,12 @@ def _prefer_subsection(store, ids: list[str], sub: str) -> list:
     return sorted(hits, key=lambda h: (not _leads(h)))
 
 
+# "what is / explain <provision>" — a DEFINITIONAL ask. The gold chunk is the
+# provision's opening (chapeau), not whichever sub-clause happens to phrase-match.
+_DEFINITIONAL = re.compile(
+    r"\b(what\s+is|what'?s|explain|meaning\s+of|tell\s+me\s+about|describe)\b", re.I)
+
+
 def _merge_named_provisions(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
     """Prepend the chunks of any explicitly-named provision (graph fetch) that the
     hybrid pool missed, so a section-named question can't lose its own provision to a
@@ -152,12 +158,27 @@ def _merge_named_provisions(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
         # of supply"). If any chunk of the provision is already present, skip it — prepending
         # its chapeau would just displace the already-retrieved relevant sub-clause (the
         # measured-negative regression this avoids).
+        #
+        # EXCEPTION — definitional asks ("what is u/s 74"): there the chapeau IS the gold
+        # chunk, and the gap-only guard produced answers built from whatever marginal
+        # sub-clause the hybrid pool happened to hold (the Q4 'u/s74 → appellate fraud
+        # clause' miss). For those, fetch the chapeau as a rerank CANDIDATE even when the
+        # provision is already represented — the cross-encoder still decides final order.
+        definitional = bool(_DEFINITIONAL.search(getattr(qa, "raw", "") or ""))
         extra: list[RetrievalHit] = []
         for key in keys:
             ids, sub = _graph_ids_for(graph, key)
-            if ids and not any(c in have for c in ids):
+            if not ids:
+                continue
+            gap = not any(c in have for c in ids)
+            if gap:
                 new_ids = [c for c in ids if c not in have]
                 extra.extend(_prefer_subsection(store, new_ids, sub))
+            elif definitional and not sub:
+                # chapeau only (first graph chunk), and only if not already in the pool
+                head = [c for c in ids[:1] if c not in have]
+                if head:
+                    extra.extend(store.get_by_ids(head))
         if not extra:
             return hits
         return extra + hits  # prepend -> inside the rerank candidate window
@@ -206,6 +227,14 @@ def _ensure_named_present(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
             return extra
         # replace the lowest-scored kept hit so the context size is unchanged
         keep = sorted(hits, key=lambda h: float(h.score), reverse=True)[:-1]
+        # graph-fetched hits carry score=0.0 (qdrant scroll has no score) — without a
+        # real score the context trimmer's relevance floor (context_min_rel × top)
+        # evicted the reserved chunk right back OUT of generation. Inherit the replaced
+        # hit's score so the reservation actually survives into the answer context.
+        floor_score = min(float(h.score) for h in hits)
+        for e in extra:
+            if float(e.score) <= 0.0:
+                e.score = floor_score
         return keep + extra
     except Exception as e:
         log.debug("named-present reservation skipped: %s", e)

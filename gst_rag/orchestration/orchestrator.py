@@ -28,6 +28,17 @@ _WEB_BANNER = (
     "live page):\n\n"
 )
 
+# The web summariser saying "the source doesn't answer this" is a NON-answer: shipping it
+# under the official-source banner (as happened for Rule 14A) reads like an answer while
+# containing nothing. Detect it and fall through to the honest corpus-absence abstain.
+_WEB_NO_ANSWER = re.compile(
+    r"(?:source|text|page|document)[^.]{0,60}\bdoes\s+not\s+(?:actually\s+)?"
+    r"(?:contain|answer|mention|address|provide|include|cover|specify)"
+    r"|\bno\s+(?:information|mention|details?)\s+(?:about|on|regarding|of)\b"
+    r"|\bnot\s+(?:found|present|available)\s+in\s+the\s+(?:source|text|page)",
+    re.I,
+)
+
 
 def _names_provision(qa) -> bool:
     """True when the query cites a specific section/rule/form/notification. In the FALLBACK
@@ -50,11 +61,13 @@ def _is_stub(text: str) -> bool:
     return text.lstrip().startswith("[STUB ANSWER")
 
 
-def _answer_from_web(query: str, qa, wr: WebResult, confidence: float) -> Answer:
+def _answer_from_web(query: str, qa, wr: WebResult, confidence: float) -> Optional[Answer]:
     """Build a labelled, attributed Answer from an official-source fetch. The page text is
     already allowlist-checked + injection-scanned by the web tool; here we LLM-summarise it
     into a tight answer (the raw page is noisy), falling back to the raw snippet when no
-    live LLM is configured."""
+    live LLM is configured. Returns None when the fetched page does NOT actually answer
+    the question — the caller then abstains honestly instead of shipping a banner-wrapped
+    non-answer."""
     question = getattr(qa, "raw", None) or query
     raw = (wr.text or "").strip()
     body = raw
@@ -69,6 +82,9 @@ def _answer_from_web(query: str, qa, wr: WebResult, confidence: float) -> Answer
     except Exception as e:                          # summariser must never break the answer
         log.warning("web summarise failed (%s); using raw snippet", e)
         body = raw[:1500]
+    if _WEB_NO_ANSWER.search(body):
+        log.info("web tier fetched %s but it doesn't answer the question; skipping", wr.url)
+        return None
     text = f"{_WEB_BANNER}{body}\n\nSource: {wr.url} (retrieved {wr.fetched_at})"
     return Answer(
         query=query, route="web", text=text,
@@ -93,5 +109,7 @@ def orchestrate_fallback(
     if web_enabled() and wants_fresh_facts(qa):
         wr = search_official(query)
         if wr is not None:
-            return _answer_from_web(query, qa, wr, confidence)
+            ans = _answer_from_web(query, qa, wr, confidence)
+            if ans is not None:                     # page didn't answer -> next tier
+                return ans
     return general_fn(query, qa, route_name, confidence, hits=hits)

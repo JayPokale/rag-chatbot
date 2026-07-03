@@ -137,6 +137,10 @@ _CONCEPT_PROVISION: list[tuple[re.Pattern, str | None, str | None]] = [
     # pay via DRC-03" must keep its procedural route (a named rule suppresses it).
     (re.compile(r"\b(drc[-\s]?0*(?:1[ab]?|2|7|8)\b|demand and recovery (form|series)|show[-\s]?cause notice)\b", re.I), None, "142"),
     (re.compile(r"\b(arn\b|acknowledg[e]?ment reference number)\b", re.I), "25", "8"),
+    # "what is GST" (the bare conceptual ask, NOT "what is gst rate on X") → ground in the
+    # charging section: GST is the tax levied under §9. Keeps the corpus-only contract
+    # while still answering the single most-asked demo question.
+    (re.compile(r"^\s*(what\s+is|what'?s|explain|tell\s+me\s+about|describe)\s+(the\s+)?gst\s*\??\s*$", re.I), "9", None),
     # NOTE: no place-of-supply anchor — that's IGST §10/§12, and provision keys are not
     # namespaced by Act, so anchoring would boost CGST §10 (composition) instead.
 ]

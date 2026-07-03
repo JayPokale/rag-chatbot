@@ -193,6 +193,32 @@ def _orchestrated_fallback(query: str, qa, route_name: str, confidence: float, h
                                 general_fn=_general_fallback_answer, hits=hits)
 
 
+def _named_retry_extras(qa, have_ids: set) -> list:
+    """Full-provision context for the insufficient-context retry: every graph chunk of
+    each NAMED section/rule not already in context (subsection-preferred order). The
+    first-pass context may hold only a marginal sub-clause of the named provision (the
+    'u/s 74 → appellate clause' miss); the retry deserves the whole provision. Returns
+    [] when nothing is named / graph is empty. Never raises."""
+    try:
+        from .graph import canon_ref, get_graph
+        from .retrieval.core import _graph_ids_for, _prefer_subsection
+        from .vectorstore import get_store
+        secs = list(getattr(qa, "sections", []) or [])
+        rules = list(getattr(qa, "rules", []) or [])
+        if not (secs or rules):
+            return []
+        graph, store = get_graph(), get_store()
+        keys = [canon_ref(f"section {s}") for s in secs] + [canon_ref(f"rule {r}") for r in rules]
+        out = []
+        for key in keys:
+            ids, sub = _graph_ids_for(graph, key, per_node=12)
+            fetch = [c for c in ids if c not in have_ids]
+            out.extend(_prefer_subsection(store, fetch, sub)[:4])
+        return out[:6]
+    except Exception:
+        return []
+
+
 def _reranked() -> bool:
     """True when a real cross-encoder is loaded, so retrieval scores are absolute
     relevance (not raw RRF). Tells the confidence gate which regime to use, removing
@@ -528,15 +554,19 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     # regenerate before falling back to the parametric answer.
     if (not _is_stub(text) and _looks_insufficient(text)
             and s.p("generation", "insufficient_retry", default=True)
-            and confidence >= 0.55 and len(all_hits) > len(hits)):
+            and confidence >= 0.55):
         wide_n = int(s.p("generation", "retry_max_blocks", default=8))
         wide_hits = all_hits[:wide_n]
-        _ts = t0()
-        text2, ctx2 = generate_answer(qa.normalized, wide_hits)
-        trace(query_id, "insufficient_retry", ms=round((t0() - _ts) * 1000, 1),
-              blocks=len(wide_hits), recovered=not _looks_insufficient(text2))
-        if not _is_stub(text2) and not _looks_insufficient(text2):
-            hits, text, ctx = wide_hits, text2, ctx2
+        # named-provision deep context: the whole asked-for section, not just whatever
+        # sub-clause the first pass held (see _named_retry_extras)
+        wide_hits = wide_hits + _named_retry_extras(qa, {h.chunk.chunk_id for h in wide_hits})
+        if len(wide_hits) > len(hits):
+            _ts = t0()
+            text2, ctx2 = generate_answer(qa.normalized, wide_hits)
+            trace(query_id, "insufficient_retry", ms=round((t0() - _ts) * 1000, 1),
+                  blocks=len(wide_hits), recovered=not _looks_insufficient(text2))
+            if not _is_stub(text2) and not _looks_insufficient(text2):
+                hits, text, ctx = wide_hits, text2, ctx2
 
     # If the model declined because the retrieved sources don't cover the question,
     # return a clean scoped abstain instead of a verbose non-answer with irrelevant
@@ -815,9 +845,21 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         yield {"type": "token", "text": tok}
     text = "".join(parts)
 
-    # Parity with the non-stream path (1.8): if the draft was a "sources don't cover this"
-    # decline, the authoritative `final` event carries the open-book fallback instead of the
-    # non-answer. The streamed draft already went out live (documented as unverified).
+    # Parity with the non-stream path: a "sources don't cover this" draft gets ONE
+    # widened retry (full named-provision context), then the web tier, then an HONEST
+    # corpus-absence abstain — never the decline text itself, never model memory. The
+    # streamed draft already went out live (documented as unverified); the `final`
+    # event is authoritative and replaces it in the UI.
+    if (not _is_stub(text) and _looks_insufficient(text)
+            and s.p("generation", "insufficient_retry", default=True)
+            and confidence >= 0.55):
+        wide_n = int(s.p("generation", "retry_max_blocks", default=8))
+        wide_hits = hits + _named_retry_extras(qa, {h.chunk.chunk_id for h in hits})
+        if len(wide_hits) > len(hits):
+            from .llm.generate import generate_answer as _gen
+            text2, ctx2 = _gen(qa.normalized, wide_hits[:wide_n + 6])
+            if not _is_stub(text2) and not _looks_insufficient(text2):
+                hits, text, ctx = wide_hits[:wide_n + 6], text2, ctx2
     if not _is_stub(text) and _looks_insufficient(text):
         fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits)
         if fb is not None:
@@ -825,6 +867,18 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
                                 "fallback": "insufficient_context", "security": sec})
             yield _final(fb)
             return
+        ans = Answer(
+            query=query, route=route_name,
+            text="The requested information is not present in the indexed document "
+                 "collection — the retrieved provisions do not cover this question, so "
+                 "I won't answer it from memory. Please check the relevant CBIC "
+                 "notification or consult a GST professional.",
+            confidence=confidence, abstained=True, as_of=as_of,
+        )
+        audit(clean_query, {"route": route_name, "abstained": True,
+                            "reason": "insufficient_context", "security": sec})
+        yield _final(ans)
+        return
 
     # --- verify (conditional — skips the 2nd 70B pass when confidence is high) ---
     yield _status("verify", "Verifying the answer against the sources…")
