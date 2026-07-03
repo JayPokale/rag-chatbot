@@ -25,15 +25,24 @@ pkill -f "uvicorn gst_rag.api" 2>/dev/null || true
 pkill -f "cloudflared tunnel" 2>/dev/null || true
 sleep 2
 
-# indexes into RAM (skip if already there)
-if [ ! -d /dev/shm/qdrant_data ] || [ ! -d /dev/shm/qdrant_data_cases ]; then
-  echo "copying indexes to /dev/shm ..."
-  cp -r qdrant_data qdrant_data_cases /dev/shm/
+# statute index into RAM (always); cases index only if it exists on this box
+if [ ! -d /dev/shm/qdrant_data ]; then
+  echo "copying statute index to /dev/shm ..."
+  cp -r qdrant_data /dev/shm/
+fi
+if [ -d qdrant_data_cases ] && [ ! -d /dev/shm/qdrant_data_cases ]; then
+  echo "copying cases index to /dev/shm ..."
+  cp -r qdrant_data_cases /dev/shm/
 fi
 
-# venv in RAM (rebuild only if missing)
-if [ ! -x /dev/shm/venv/bin/python ]; then
-  echo "building venv ..."
+# venv: prefer the persistent repo .venv (scripts/server_setup.sh); else build in RAM
+if [ -x .venv/bin/python ]; then
+  echo "using repo .venv"
+  source .venv/bin/activate
+elif [ -x /dev/shm/venv/bin/python ]; then
+  source /dev/shm/venv/bin/activate
+else
+  echo "building venv in /dev/shm ..."
   python3 -m venv /dev/shm/venv
   source /dev/shm/venv/bin/activate
   export TMPDIR=/dev/shm/tmp PIP_NO_CACHE_DIR=1; mkdir -p "$TMPDIR"
@@ -41,13 +50,17 @@ if [ ! -x /dev/shm/venv/bin/python ]; then
   pip install -r requirements.txt
   pip install -r requirements-ml.txt
   pip install torch --index-url https://download.pytorch.org/whl/cu124
-else
-  source /dev/shm/venv/bin/activate
 fi
 
 # runtime env (CPU — GPUs on this node are oversubscribed/walled)
 export HF_HOME=/dev/shm/hf_cache XDG_CACHE_HOME=/dev/shm/cache
-export QDRANT_PATH=/dev/shm/qdrant_data QDRANT_PATH_REF=/dev/shm/qdrant_data_cases GST_DATA_DIR=$PWD/data
+export QDRANT_PATH=/dev/shm/qdrant_data GST_DATA_DIR=$PWD/data
+# cases index is optional — only wire it in if it was actually copied to RAM
+if [ -d /dev/shm/qdrant_data_cases ]; then
+  export QDRANT_PATH_REF=/dev/shm/qdrant_data_cases
+else
+  export QDRANT_PATH_REF=""
+fi
 unset QDRANT_URL
 export CUDA_VISIBLE_DEVICES="" RERANK_DEVICE=cpu
 
