@@ -40,6 +40,10 @@ def walk_local(folder: Path | None = None) -> Iterator[Path]:
         log.warning("no raw folder at %s", folder)
         return
     for p in sorted(folder.rglob("*"), key=lambda x: (_ingest_rank(x), x.name)):
+        # case-law corpus lives in its OWN reference index (scripts/reingest_cases.sh,
+        # QDRANT_PATH_REF) — 17k case .md files must never leak into the statute index.
+        if "cases_md" in p.parts:
+            continue
         if p.suffix.lower() in (".pdf", ".html", ".htm", ".txt", ".md"):
             yield p
 
