@@ -77,7 +77,20 @@ class RatesDB:
         # tx_to=now() on the superseded prior row for audit). See data/rates_seed.json
         # for the bootstrap shape. Out of scope for this task.
         if self._conn is None:
-            self._mem.extend(rows)
+            # true upsert: replace on natural key, never append duplicates (the DB
+            # self-seeds from rates_seed.json at init, so a second seed — tests,
+            # scripts/smoke_queries.py — used to double every row in the answer).
+            def _key(r: RateRow):
+                return (r.hsn_code, r.description.lower(), str(r.effective_date),
+                        r.notification_ref)
+            have = {_key(r): i for i, r in enumerate(self._mem)}
+            for r in rows:
+                k = _key(r)
+                if k in have:
+                    self._mem[have[k]] = r
+                else:
+                    have[k] = len(self._mem)
+                    self._mem.append(r)
             return
         with self._conn.cursor() as cur:
             for r in rows:

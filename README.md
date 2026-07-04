@@ -91,11 +91,13 @@ flowchart TD
     CRAG -->|strong| GATE
 
     GATE{"🚦 Confidence gate"}
-    GATE -->|weak / no hits| AB["🛑 Abstain → human handoff"]
-    GATE -->|ok| GEN["✍️ Generate<br/>grounded LLM (gemma-4-31b) + citations"]
+    GATE -->|weak / no hits| FALL["🌐 Official-web tier (allowlist)<br/>→ 🏷️ General answer — model knowledge,<br/>clearly labelled, no fabricated citations"]
+    FALL -->|LLM unavailable| AB["🛑 Honest abstain (last resort)"]
+    FALL --> ANS
+    GATE -->|ok| GEN["✍️ Generate<br/>grounded LLM + citations"]
 
     GEN --> INS{"sources don't<br/>cover question?"}
-    INS -->|yes| AB
+    INS -->|yes — after 1 widened retry| FALL
     INS -->|no| VFY["🔬 Verify<br/>high-conf → local NLI (DeBERTa-v3)<br/>else LLM grounding verifier"]
     VFY -->|fail / ambiguous / high-value| DEB["⚔️ Debate<br/>Llama defender · Qwen opponent · Llama judge"] --> VFY
     VFY -->|ok| CITE["📎 Citation resolver"]
@@ -108,8 +110,9 @@ flowchart TD
 ```
 
 > **Default path shown.** Off-by-default tiers (ColBERT late-interaction, rerank calibration,
-> true MMR, the hierarchical controller, contextual-retrieval, named-provision fetch on the
-> standard path) are eval-gated — see the **Retrieval tuning** section below.
+> true MMR, the hierarchical controller) are eval-gated — see the **Retrieval tuning**
+> section below. Named-provision fetch is ON (gap-only). Contextual retrieval is an
+> ingest-time flag (`CONTEXTUAL=1`, see Quick start).
 
 <details>
 <summary><b>Text version</b></summary>
@@ -130,9 +133,12 @@ QUERY → SECURITY GATE (injection scan + PII redact) → MULTI-TURN CONDENSE
                     → SMALL-TO-BIG → DIVERSIFY                │         │
                   → CRAG grade ─┬─ strong ────────────────────┤         │
                                 └─ weak → REWRITE/relax/HyDE (≤2) → re-retrieve
-      → CONFIDENCE GATE (weak / no hits → ABSTAIN / human handoff) ◄────┘
-      → GENERATE (grounded LLM (gemma-4-31b) + citations)
-      → INSUFFICIENT-CONTEXT CHECK (sources don't cover → scoped abstain)
+      → CONFIDENCE GATE ◄─────────────────────────────────────────────┘
+          gate fail → OFFICIAL-WEB TIER (allowlist) → LABELLED GENERAL ANSWER
+                      (model knowledge, "General information" banner, no fabricated
+                       citations; hard abstain ONLY when even the LLM is unavailable)
+      → GENERATE (grounded LLM + citations)
+      → INSUFFICIENT-CONTEXT CHECK (sources don't cover → widened retry → web → labelled general)
       → VERIFY (high-conf → local NLI DeBERTa-v3 · else LLM verifier) → [DEBATE escalation]
       → CITATION RESOLVER → POL GATE (policy · bitemporal freshness · citation coverage)
       → OUTPUT SCAN (redact leaked PII) → ANSWER + citations + confidence + route badge + audit JSONL
@@ -140,6 +146,20 @@ QUERY → SECURITY GATE (injection scan + PII redact) → MULTI-TURN CONDENSE
 ```
 
 </details>
+
+### 🏷️ Answer regimes — the reader always knows the source
+
+Every answer comes from exactly one of three regimes, and the answer *says which*:
+
+| Regime | When | What the user sees |
+|--------|------|--------------------|
+| **Grounded** (default) | retrieval passes the confidence gate | statute-cited answer, `[n]` markers resolved to real provisions, NLI-verified; **never** blended with model memory |
+| **Official web** | corpus miss on a fact/recency query | answer quoting a fetched page from an allowlisted official domain (cbic-gst.gov.in, gst.gov.in, …), source URL shown |
+| **General** | corpus + web both miss | model-knowledge answer behind an explicit *"ℹ️ General information"* banner, `route="general"`, zero fabricated citations, and a verify-warning if it names any section/form |
+
+A hard abstain only happens when even the general tier can't answer (LLM down). Computation
+(§50 interest, §47 late fee, Rule 42 reversal) and rate/HSN queries never reach an LLM at
+all — they're answered by deterministic engines and are exact by construction.
 
 ---
 
@@ -168,6 +188,19 @@ curl -s localhost:8000/health | python -m json.tool
 
 # 7 ─ one-shot query
 .venv/bin/python scripts/demo_query.py "your question here"
+
+# 8 ─ response-quality smoke battery (run after ANY pipeline change)
+.venv/bin/python scripts/smoke_queries.py        # 7 live queries, one per route
+```
+
+**Server (A100) full ingest — one command** (statute/PDFs → primary index, then
+case-law → reference index; see `instruction.md` for the Slurm runbook):
+
+```bash
+FRESH=1 CONTEXTUAL=1 bash scripts/ingest_all.sh   # CONTEXTUAL=1 = contextual retrieval:
+                                                  # an LLM-written summary line is prepended
+                                                  # to each chunk's ACTUAL text before
+                                                  # embedding (best recall, Anthropic method)
 ```
 
 > 🔑 Put `GROQ_API_KEY` (and optional `OPENROUTER_API_KEY`) in `.env` — see `.env.example`.

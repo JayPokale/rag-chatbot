@@ -104,6 +104,12 @@ _RULE = re.compile(r"\brule\s*(\d+[A-Z]?)", re.I)
 _CONCEPT_PROVISION: list[tuple[re.Pattern, str | None, str | None]] = [
     (re.compile(r"\b(ineligible|blocked|disallowed|not allowed|cannot avail|can'?t avail|not available)\b[^.]*\b(itc|input tax credit|credit)\b", re.I), "17(5)", None),
     (re.compile(r"\b(itc|input tax credit)\b[^.]*\b(ineligible|blocked|disallowed|not (allowed|available)|restricted)\b", re.I), "17(5)", None),
+    # §17(5)(a) paraphrases: "ITC on a car / motor vehicle" — askers never say "blocked",
+    # and the cross-encoder scores 'car' vs the statutory 'motor vehicles ... seating
+    # capacity' text too low to pass the gate (measured 2026-07-04: conf 0.20 -> general
+    # fallback despite §17(5) being indexed). Anchor enables gap-only named fetch + floor.
+    (re.compile(r"\b(itc|input tax credit|claim (?:the )?credit)\b[^.]*\b(cars?|motor vehicles?|automobiles?|vessels?|aircrafts?)\b", re.I), "17(5)", None),
+    (re.compile(r"\b(cars?|motor vehicles?|automobiles?)\b[^.]*\b(itc|input tax credit)\b", re.I), "17(5)", None),
     (re.compile(r"\breverse charge\b[^.]*\b(e-?commerce|electronic commerce operator|ecom)", re.I), "9(5)", None),
     # Concept anchors added from the qa_results.md failure set: each of these questions
     # went to the parametric `general` fallback because retrieval was never pointed at the
