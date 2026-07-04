@@ -27,10 +27,25 @@ def _grounded_system() -> str:
             else SYSTEM_GROUNDED)
 
 
-def generate_answer(question: str, hits: list[RetrievalHit]) -> tuple[str, str]:
+_COMPUTED_HEADER = (
+    "\n\n[COMPUTED] Deterministic statutory-calculator result — authoritative for the "
+    "arithmetic. Use these figures VERBATIM in the answer (never recompute or round "
+    "differently); cite the named provision in prose, no [n] marker for this block:\n"
+)
+
+
+def _with_computed(ctx: str, computed: str | None) -> str:
+    """Append the deterministic engine's result to the generation context (hybrid
+    calc+context questions). The block carries no [n] marker so citation resolution
+    is untouched, and it is part of `ctx` so the verifier grounds the figures."""
+    return ctx + _COMPUTED_HEADER + computed if computed else ctx
+
+
+def generate_answer(question: str, hits: list[RetrievalHit],
+                    computed: str | None = None) -> tuple[str, str]:
     """Return (answer_text, context_used)."""
     s = get_settings()
-    ctx = build_context(hits)
+    ctx = _with_computed(build_context(hits), computed)
     prompt = ANSWER_TEMPLATE.format(context=ctx, question=question)
     text = get_llm().complete(
         prompt,
@@ -42,11 +57,12 @@ def generate_answer(question: str, hits: list[RetrievalHit]) -> tuple[str, str]:
     return text, ctx
 
 
-def generate_answer_stream(question: str, hits: list[RetrievalHit]):
+def generate_answer_stream(question: str, hits: list[RetrievalHit],
+                           computed: str | None = None):
     """Stream the draft answer. Returns (token_iterator, context_used). The caller
     accumulates tokens; the final text is re-verified before being trusted."""
     s = get_settings()
-    ctx = build_context(hits)
+    ctx = _with_computed(build_context(hits), computed)
     prompt = ANSWER_TEMPLATE.format(context=ctx, question=question)
     tokens = get_llm().stream(
         prompt,
@@ -58,7 +74,8 @@ def generate_answer_stream(question: str, hits: list[RetrievalHit]):
     return tokens, ctx
 
 
-def general_answer(question: str, hits: list[RetrievalHit] | None = None) -> str:
+def general_answer(question: str, hits: list[RetrievalHit] | None = None,
+                   computed: str | None = None) -> str:
     """Plain-language GST answer used as the assistant fallback when grounded retrieval
     can't pass the confidence gate (see pipeline). When `hits` are supplied (1.1), the top
     excerpts are shown to the model so it can answer OPEN-BOOK from the actual corpus
@@ -72,6 +89,16 @@ def general_answer(question: str, hits: list[RetrievalHit] | None = None) -> str
         prompt = GENERAL_GROUNDED_TEMPLATE.format(question=question, excerpts=excerpts)
     else:
         prompt = GENERAL_TEMPLATE.format(question=question)
+    if computed:
+        # hybrid calc+context: the deterministic engine already did the arithmetic —
+        # the model must use those figures verbatim, never re-derive them (LLM math
+        # measured wrong: ₹4,438.36 became "Rs 3,000" when left to its own devices).
+        prompt += (
+            "\n\nA deterministic statutory calculator has ALREADY computed the arithmetic "
+            "for this question:\n" + computed +
+            "\nUse these exact figures verbatim in your answer — do not recompute, "
+            "re-round, or estimate them."
+        )
     return get_llm().complete(
         prompt,
         system=SYSTEM_GENERAL,

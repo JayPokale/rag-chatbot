@@ -1,11 +1,8 @@
-import { useState } from "react";
-import { ThumbsUp, ThumbsDown, ShieldCheck, ShieldAlert, GitBranch, Clock } from "lucide-react";
+import { ShieldCheck, GitBranch, Clock } from "lucide-react";
 import type { Answer } from "@/lib/api";
-import { feedbackApi } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import type { DocRequest } from "@/components/DocumentViewer";
 import { Sources } from "@/components/Sources";
-import { cn } from "@/lib/utils";
 
 function splitWarning(text: string): [string, string | null] {
   const idx = text.indexOf("\n\n⚠");
@@ -20,25 +17,19 @@ function confColor(c: number) {
 }
 
 export function AnswerCard({ answer, onOpenDoc }: { answer: Answer; onOpenDoc: (req: DocRequest) => void }) {
-  const [fb, setFb] = useState<null | boolean>(null);
-  const [body, warn] = splitWarning(answer.text || "");
-  const grounded = !warn && !answer.abstained;
+  const [body, note] = splitWarning(answer.text || "");
+  // grounded = a cited corpus answer; general/web answers are honest, not "grounded"
+  const grounded = !note && !answer.abstained && !["general", "web"].includes(answer.route);
   const pct = Math.max(0, Math.min(1, answer.confidence));
-
-  function vote(helpful: boolean) {
-    setFb(helpful);
-    feedbackApi(answer.query, answer.text, helpful).catch(() => {});
-  }
 
   return (
     <div className="animate-fade-up glass w-full rounded-2xl border p-5">
       <div className="prose-chat whitespace-pre-wrap text-[15px] leading-relaxed text-card-foreground">{body}</div>
 
-      {warn && (
-        <div className="mt-3 flex gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-300">
-          <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-          <span className="whitespace-pre-wrap">{warn.replace(/^⚠\s*/, "")}</span>
-        </div>
+      {note && (
+        <p className="mt-3 whitespace-pre-wrap border-t pt-3 text-xs text-muted-foreground">
+          {note.replace(/^⚠\s*/, "")}
+        </p>
       )}
 
       {/* meta */}
@@ -49,11 +40,6 @@ export function AnswerCard({ answer, onOpenDoc }: { answer: Answer; onOpenDoc: (
         {grounded && (
           <Badge variant="outline" className="border-green-500/40 text-green-400">
             <ShieldCheck className="size-3" /> grounded
-          </Badge>
-        )}
-        {answer.abstained && (
-          <Badge variant="outline" className="border-amber-500/40 text-amber-300">
-            abstained
           </Badge>
         )}
         {answer.debated && (
@@ -76,32 +62,6 @@ export function AnswerCard({ answer, onOpenDoc }: { answer: Answer; onOpenDoc: (
 
       {/* citations */}
       <Sources citations={answer.citations ?? []} onOpenDoc={onOpenDoc} />
-
-      {/* feedback */}
-      <div className="mt-4 flex items-center gap-2">
-        <span className="text-xs text-muted-foreground">Helpful?</span>
-        <button
-          onClick={() => vote(true)}
-          disabled={fb !== null}
-          className={cn(
-            "grid size-8 place-items-center rounded-lg border text-muted-foreground transition-colors hover:text-foreground disabled:opacity-60",
-            fb === true && "border-green-500 text-green-400",
-          )}
-        >
-          <ThumbsUp className="size-4" />
-        </button>
-        <button
-          onClick={() => vote(false)}
-          disabled={fb !== null}
-          className={cn(
-            "grid size-8 place-items-center rounded-lg border text-muted-foreground transition-colors hover:text-foreground disabled:opacity-60",
-            fb === false && "border-red-500 text-red-400",
-          )}
-        >
-          <ThumbsDown className="size-4" />
-        </button>
-        {fb !== null && <span className="text-xs text-muted-foreground">logged — thanks</span>}
-      </div>
     </div>
   );
 }

@@ -106,7 +106,6 @@ flowchart TD
     POL -->|ok / warn-note| OUT["🧹 Output scan · redact leaked PII"]
     OUT --> ANS["📜 Answer + citations<br/>confidence + route badge + as-of<br/>disclaimer + audit JSONL"]
     AB --> ANS
-    ANS --> FB["🔁 Feedback 👍/👎 · persisted server-side"]
 ```
 
 > **Default path shown.** Off-by-default tiers (ColBERT late-interaction, rerank calibration,
@@ -142,7 +141,6 @@ QUERY → SECURITY GATE (injection scan + PII redact) → MULTI-TURN CONDENSE
       → VERIFY (high-conf → local NLI DeBERTa-v3 · else LLM verifier) → [DEBATE escalation]
       → CITATION RESOLVER → POL GATE (policy · bitemporal freshness · citation coverage)
       → OUTPUT SCAN (redact leaked PII) → ANSWER + citations + confidence + route badge + audit JSONL
-      → FEEDBACK 👍/👎 (persisted)
 ```
 
 </details>
@@ -155,11 +153,18 @@ Every answer comes from exactly one of three regimes, and the answer *says which
 |--------|------|--------------------|
 | **Grounded** (default) | retrieval passes the confidence gate | statute-cited answer, `[n]` markers resolved to real provisions, NLI-verified; **never** blended with model memory |
 | **Official web** | corpus miss on a fact/recency query | answer quoting a fetched page from an allowlisted official domain (cbic-gst.gov.in, gst.gov.in, …), source URL shown |
-| **General** | corpus + web both miss | model-knowledge answer behind an explicit *"ℹ️ General information"* banner, `route="general"`, zero fabricated citations, and a verify-warning if it names any section/form |
+| **General** | corpus + web both miss | plain model-knowledge answer — provenance is carried by METADATA (`route="general"` UI badge + disclaimer field), never by banner text or ⚠ blocks; zero fabricated citations |
 
 A hard abstain only happens when even the general tier can't answer (LLM down). Computation
 (§50 interest, §47 late fee, Rule 42 reversal) and rate/HSN queries never reach an LLM at
 all — they're answered by deterministic engines and are exact by construction.
+
+**Hybrid questions** (law + arithmetic in one ask, e.g. *"can I claim ITC on a car, and how
+much interest on ₹2,00,000 paid 45 days late?"*) use BOTH engines: the calculator answers
+the numeric half exactly, retrieval answers the legal half (the calc clause is stripped
+from the retrieval query — it measurably dilutes the reranker), and generation receives the
+computed figures as an authoritative `[COMPUTED]` context block it must use verbatim —
+the model never re-derives arithmetic (measured failure: ₹4,438.36 became "Rs 3,000").
 
 ---
 

@@ -1,8 +1,7 @@
-"""Phase 1 answer-quality fixes: concept->provision anchoring + unsourced-specifics flag."""
+"""Concept -> provision anchoring (query/understanding._CONCEPT_PROVISION)."""
 import pytest
 
 from gst_rag.query.understanding import understand
-from gst_rag.pipeline import _flag_unsourced_specifics, _SPECIFICS_WARNING
 
 
 @pytest.mark.parametrize("query,section", [
@@ -28,12 +27,19 @@ def test_existing_itc_anchor_preserved():
     assert "17(5)" in qa.sections
 
 
-def test_unsourced_specifics_flagged():
-    body = "You should refer to Section 999 and file GSTR-42."
-    out = _flag_unsourced_specifics(body)
-    assert out.endswith(_SPECIFICS_WARNING)
+@pytest.mark.parametrize("query", [
+    "Can I claim ITC on a car bought for my business?",
+    "input tax credit on motor vehicles",
+    "Is ITC available on the purchase of an automobile?",
+])
+def test_motor_vehicle_paraphrase_anchors_17_5(query):
+    """'ITC on a car' paraphrases never say 'blocked'; the cross-encoder scores them
+    ~0.09 against the statutory 'motor vehicles … seating capacity' text (measured:
+    conf 0.20 -> fallback). The anchor points retrieval at §17(5) directly."""
+    assert "17(5)" in understand(query).sections
 
 
-def test_no_specifics_untouched():
-    body = "GST is an indirect tax on the supply of goods and services."
-    assert _flag_unsourced_specifics(body) == body
+def test_plain_car_question_not_anchored():
+    # a car question with no credit ask must NOT be dragged to §17(5)
+    qa = understand("what is the GST rate on cars?")
+    assert "17(5)" not in qa.sections

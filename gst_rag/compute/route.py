@@ -83,6 +83,31 @@ def _looks_gst_on_amount(q: str) -> bool:
                 and _amount_excluding_rate(q) is not None)
 
 
+# The calc clause of a HYBRID question ("…and how much interest do I owe on Rs 2,00,000
+# GST paid 45 days late?"). Used by the pipeline to build a retrieval-only view of the
+# query: the clause adds nothing to retrieval (the engine already computed it) and
+# measurably dilutes the cross-encoder (conf 0.79 for the legal ask alone vs 0.40 with
+# the clause attached). Bounded at ; ? . so it can't eat a following legal clause.
+_CALC_CLAUSE = re.compile(
+    r"(?:\band\b\s+)?(?:how\s+much\s+)?(?:do\s+i\s+owe\s+)?(?:the\s+)?"
+    r"\b(?:interest|late\s*fees?)\b[^;?.]*?\b[0-9][0-9,]*\s*days?\b(?:\s+(?:late|delayed?))?",
+    re.I)
+
+
+def strip_calc_clause(text: str) -> str:
+    """Remove the computational clause from a hybrid question for RETRIEVAL only.
+    Returns the original text when nothing matches or the remainder is too short
+    (fail-safe: worst case retrieval sees the full query, today's behaviour)."""
+    out = _CALC_CLAUSE.sub(" ", text)
+    if out == text:
+        return text
+    out = re.sub(r"\s{2,}", " ", out)
+    out = re.sub(r"\s+([?,.;])", r"\1", out)
+    out = re.sub(r",\s*([?.;])", r"\1", out)
+    out = re.sub(r"^\s*(?:and|,)\s+", "", out, flags=re.I).strip(" ,;")
+    return out if len(out.split()) >= 4 else text
+
+
 def looks_computational(qa) -> bool:
     """A numeric calc request: interest/late-fee with a day count, OR an explicit
     'GST on <amount> at <rate>%' (rate supplied, so it's deterministic arithmetic)."""

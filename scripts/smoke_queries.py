@@ -37,6 +37,11 @@ BATTERY = [
      "What is the GST rate on mobile phones HSN 8517?"),
     ("multi_hop", {"multi_hop", "provision"},
      "How does Section 16 interact with Rule 42 when inputs are used partly for exempt supplies?"),
+    # hybrid = calc + legal context in one ask. Retrieval sees the calc-stripped legal
+    # half (route reflects that); the exact figures ride in as a [COMPUTED] block.
+    ("hybrid", {"provision", "multi_hop"},
+     "Can I claim input tax credit on a car bought for my business, and how much "
+     "interest do I owe on Rs 2,00,000 GST paid 45 days late?"),
     # NOTE: "latest GST Council meeting" is NOT corpus-absent — the index holds the
     # 56th-meeting doc (Sept 2025) and answers it grounded. Use a genuinely foreign
     # question so this row tests the labelled general-knowledge fallback.

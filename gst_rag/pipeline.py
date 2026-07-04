@@ -124,58 +124,33 @@ _SUPPLEMENT_HEADER = (
 )
 
 
-_GENERAL_BANNER = (
-    "ℹ️ *General information* — answered from general GST knowledge, not retrieved from "
-    "the official document set. Verify specifics (sections, rates, dates, forms) against "
-    "the CBIC / GST portal or a GST professional.\n\n"
-)
+def _general_fallback_answer(query: str, qa, route_name: str, confidence: float,
+                             hits=None, computed=None):
+    """Assistant-style fallback for when grounded retrieval can't answer — the bot
+    replies like a normal chatbot instead of dead-ending. When `hits` are supplied (1.1)
+    the answer is generated OPEN-BOOK from those low-confidence chunks instead of pure
+    memory. `computed` carries the deterministic engine's exact figures for a hybrid
+    calc+context question, so arithmetic is never LLM-guessed even on this path.
 
-
-# A parametric (closed-book) fallback can invent section/rule/form numbers it never
-# retrieved (the Q30 "Non-Resident Tourist Refund Scheme" class). Numbers here came from
-# model memory, not the corpus, so append a single warning rather than silently trusting.
-_UNSOURCED_SPECIFIC = _re.compile(r"\b(?:section|sec\.?|rule)\s*\d|GSTR[-\s]?\d", _re.I)
-_SPECIFICS_WARNING = (
-    "\n\n⚠ Any section, rule, or form numbers above came from the model's general "
-    "knowledge, not the official documents — verify them on the CBIC / GST portal before "
-    "relying on them."
-)
-
-
-def _flag_unsourced_specifics(body: str) -> str:
-    """Append a warning when a closed-book fallback answer names specific provisions/forms
-    (which, having no retrieved context, are unsourced). No-op when the answer names none."""
-    if body and _UNSOURCED_SPECIFIC.search(body):
-        return body + _SPECIFICS_WARNING
-    return body
-
-
-def _general_fallback_answer(query: str, qa, route_name: str, confidence: float, hits=None):
-    """Assistant-style fallback for when grounded retrieval can't answer a general /
-    conceptual question — so the bot replies like a chatbot instead of dead-ending on
-    "insufficient source". When `hits` are supplied (1.1) the answer is generated OPEN-BOOK
-    from those low-confidence chunks instead of pure memory. Returns an Answer
-    (route="general", clearly labelled, no citations) or None when the fallback is disabled
-    / no live LLM answered (caller then abstains). Rate + computation never reach here; they
-    abstain earlier and stay exact."""
+    Provenance lives in the METADATA (route="general" + disclaimer field), not in the
+    text — no banner, no appended warnings (owner directive 2026-07-04: plain normal
+    response; the UI shows the route badge). Returns None when the fallback is disabled
+    or no live LLM answered (caller then abstains)."""
     s = get_settings()
-    # Config default is ON (2026-07-04): a corpus miss gets a labelled general-knowledge
-    # answer instead of a dead-end abstain. Code default stays False so a missing config
+    # Config default is ON (2026-07-04). Code default stays False so a missing config
     # fails safe. Grounded answers always take precedence — this only runs after the gate.
     if not s.p("general_fallback", "enabled", default=False):
         return None
     try:
         from .llm.generate import general_answer
-        body = general_answer(query, hits=hits)
+        body = general_answer(query, hits=hits, computed=computed)
     except Exception as e:  # never break the pipeline on the fallback path
         log.warning("general fallback error (%s); abstaining instead", e)
         return None
     if _is_stub(body) or not body.strip():
         return None  # no live LLM -> a stub general answer is useless; abstain instead
-    if not hits:  # closed-book: any specifics are unsourced. Open-book: excerpts back them.
-        body = _flag_unsourced_specifics(body)
     return Answer(
-        query=query, route="general", text=_GENERAL_BANNER + body,
+        query=query, route="general", text=body.strip(),
         confidence=confidence, abstained=False,
         as_of=str(qa.as_of) if getattr(qa, "as_of", None) else None,
         disclaimer="General information, not legal advice and not from the official "
@@ -183,15 +158,19 @@ def _general_fallback_answer(query: str, qa, route_name: str, confidence: float,
     )
 
 
-def _orchestrated_fallback(query: str, qa, route_name: str, confidence: float, hits=None):
+def _orchestrated_fallback(query: str, qa, route_name: str, confidence: float,
+                           hits=None, computed=None):
     """Tier-2 escalation entrypoint used at every abstain/miss site: official-domain web
     (when enabled + fact-seeking) -> general knowledge. `hits` (1.1) are forwarded so the
-    general tier answers open-book from the low-confidence chunks. Degrades to the general
-    fallback when the web tool is off (default), so behaviour is unchanged until web is
-    enabled."""
+    general tier answers open-book from the low-confidence chunks; `computed` forwards a
+    hybrid question's deterministic figures so the general tier never re-does the math."""
     from .orchestration import orchestrate_fallback
+
+    def _general(q, qa2, rn, conf, hits=None):
+        return _general_fallback_answer(q, qa2, rn, conf, hits=hits, computed=computed)
+
     return orchestrate_fallback(query, qa, route_name, confidence,
-                                general_fn=_general_fallback_answer, hits=hits)
+                                general_fn=_general, hits=hits)
 
 
 def _named_retry_extras(qa, have_ids: set) -> list:
@@ -218,6 +197,19 @@ def _named_retry_extras(qa, have_ids: set) -> list:
         return out[:6]
     except Exception:
         return []
+
+
+def _hybrid_computation(qa) -> bool:
+    """True when a computation-routed query ALSO asks something interpretive (names a
+    provision / mentions credit / bundles several asks) — the bare computed number would
+    answer only half the question. Deliberately NOT is_complex(): that threshold (2)
+    gates the controller; one mixed-tool signal is already enough to need both engines."""
+    try:
+        from .query.complexity import complexity_signals
+        sigs = set(complexity_signals(qa))
+    except Exception:
+        return False
+    return bool(sigs & {"mixed_tool", "multi_provision", "multi_intent", "multi_question"})
 
 
 def _reranked() -> bool:
@@ -493,21 +485,39 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         return ans
 
     # --- computation route: deterministic engine (interest/late fee), exact ---
+    computed_note = None  # hybrid calc+context: exact figures carried into generation
+    qa_ret = qa           # retrieval-view of the query (hybrid strips the calc clause)
     if r == Route.computation:
         from .compute import answer_computation
 
         ans = answer_computation(qa)
-        if ans is not None:
+        if ans is not None and not _hybrid_computation(qa):
             ans.query = query  # keep the user's original text for display
             audit(clean_query, {"route": "computation", "confidence": ans.confidence})
             return ans
-        # operands not confidently extractable -> fall back to provision retrieval
-        r = Route.provision
+        if ans is not None:
+            # HYBRID question ("can I claim ITC on a car AND how much interest…"):
+            # returning the bare number would swallow the legal half. Keep the exact
+            # computed result as an authoritative context note and continue into
+            # retrieval for the legal half. Retrieval sees ONLY the legal ask — the
+            # calc clause is already answered and measurably dilutes the reranker
+            # (conf 0.40 with it vs 0.79 without). Generation keeps the FULL question.
+            computed_note = ans.text
+            from .compute.route import strip_calc_clause
+            stripped = strip_calc_clause(qa.raw)
+            if stripped != qa.raw:
+                qa_ret = understand(stripped)
+            r = route(qa_ret)
+            if r not in (Route.provision, Route.procedural, Route.multi_hop):
+                r = Route.provision
+        else:
+            # operands not confidently extractable -> fall back to provision retrieval
+            r = Route.provision
 
     # --- retrieval routes ---
     _ts = t0()
-    hits, route_name = _retrieve_for_route(qa, r)
-    hits, _ = _crag_loop(hits, qa, r, route_name)
+    hits, route_name = _retrieve_for_route(qa_ret, r)
+    hits, _ = _crag_loop(hits, qa_ret, r, route_name)
     trace(query_id, "retrieve", ms=round((t0() - _ts) * 1000, 1),
           route=route_name, n_hits=len(hits),
           top_scores=[round(h.score, 4) for h in hits[:5]])
@@ -522,7 +532,8 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
           abstained=abstain, reference_dominated=ref_dom)
 
     if abstain:
-        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits)
+        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits,
+                                    computed=computed_note)
         if fb is not None:
             audit(clean_query, {"route": "general", "confidence": confidence,
                           "fallback": "low_confidence"})
@@ -545,7 +556,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
 
     # --- generate ---
     _ts = t0()
-    text, ctx = generate_answer(qa.normalized, hits)
+    text, ctx = generate_answer(qa.normalized, hits, computed=computed_note)
     trace(query_id, "generate", ms=round((t0() - _ts) * 1000, 1),
           tokens=len(text.split()))
 
@@ -563,7 +574,7 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
         wide_hits = wide_hits + _named_retry_extras(qa, {h.chunk.chunk_id for h in wide_hits})
         if len(wide_hits) > len(hits):
             _ts = t0()
-            text2, ctx2 = generate_answer(qa.normalized, wide_hits)
+            text2, ctx2 = generate_answer(qa.normalized, wide_hits, computed=computed_note)
             trace(query_id, "insufficient_retry", ms=round((t0() - _ts) * 1000, 1),
                   blocks=len(wide_hits), recovered=not _looks_insufficient(text2))
             if not _is_stub(text2) and not _looks_insufficient(text2):
@@ -573,7 +584,8 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
     # return a clean scoped abstain instead of a verbose non-answer with irrelevant
     # citations (the "tax rates 2017 -> cites §132" problem).
     if not _is_stub(text) and _looks_insufficient(text):
-        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits)
+        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits,
+                                    computed=computed_note)
         if fb is not None:
             audit(clean_query, {"route": "general", "confidence": confidence,
                           "fallback": "insufficient_context"})
@@ -773,23 +785,38 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         return
 
     # --- computation route: deterministic engine, no token stream ---
+    computed_note = None  # hybrid calc+context: exact figures carried into generation
+    qa_ret = qa           # retrieval-view of the query (hybrid strips the calc clause)
     if r == Route.computation:
         from .compute import answer_computation
 
         yield _status("search", "Computing from the statutory formula")
         ans = answer_computation(qa)
-        if ans is not None:
+        if ans is not None and not _hybrid_computation(qa):
             ans.query = query
             audit(clean_query, {"route": "computation", "confidence": ans.confidence})
             yield {"type": "meta", "route": "computation", "confidence": ans.confidence,
                    "abstained": False}
             yield _final(ans)
             return
-        r = Route.provision  # operands unclear -> fall back to retrieval below
+        if ans is not None:
+            # hybrid ask: keep the exact figures, retrieve ONLY the legal half
+            # (parity with answer_query — the calc clause dilutes the reranker).
+            computed_note = ans.text
+            from .compute.route import strip_calc_clause
+            stripped = strip_calc_clause(qa.raw)
+            if stripped != qa.raw:
+                qa_ret = understand(stripped)
+            r = route(qa_ret)
+            if r not in (Route.provision, Route.procedural, Route.multi_hop):
+                r = Route.provision
+            yield _status("compute", "Computed the exact figures — now retrieving the law…")
+        else:
+            r = Route.provision  # operands unclear -> fall back to retrieval below
 
     # --- retrieval routes ---
-    hits, route_name = _retrieve_for_route(qa, r)
-    hits, corrected = _crag_loop(hits, qa, r, route_name)
+    hits, route_name = _retrieve_for_route(qa_ret, r)
+    hits, corrected = _crag_loop(hits, qa_ret, r, route_name)
     if hits:
         items = _provision_items(hits)
         yield _status("search", f"Found {len(hits)} relevant passages",
@@ -806,7 +833,8 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
 
     if not hits or should_abstain(confidence, reference_dominated=reference_dominated(hits)):
         # assistant fallback for general/conceptual questions before a hard abstain
-        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits)
+        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits,
+                                    computed=computed_note)
         if fb is not None:
             yield {"type": "meta", "route": "general", "confidence": confidence,
                    "abstained": False}
@@ -837,7 +865,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     from .llm.generate import generate_answer_stream
 
     yield _status("generate", "Writing a grounded answer…")
-    tokens, ctx = generate_answer_stream(qa.normalized, hits)
+    tokens, ctx = generate_answer_stream(qa.normalized, hits, computed=computed_note)
     parts: list[str] = []
     for tok in tokens:
         parts.append(tok)
@@ -856,11 +884,12 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
         wide_hits = hits + _named_retry_extras(qa, {h.chunk.chunk_id for h in hits})
         if len(wide_hits) > len(hits):
             from .llm.generate import generate_answer as _gen
-            text2, ctx2 = _gen(qa.normalized, wide_hits[:wide_n + 6])
+            text2, ctx2 = _gen(qa.normalized, wide_hits[:wide_n + 6], computed=computed_note)
             if not _is_stub(text2) and not _looks_insufficient(text2):
                 hits, text, ctx = wide_hits[:wide_n + 6], text2, ctx2
     if not _is_stub(text) and _looks_insufficient(text):
-        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits)
+        fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits,
+                                    computed=computed_note)
         if fb is not None:
             audit(clean_query, {"route": "general", "confidence": confidence,
                                 "fallback": "insufficient_context", "security": sec})
