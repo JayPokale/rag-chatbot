@@ -6,3 +6,11 @@ FlagEmbedding>=1.2
 rank-bm25>=0.2.2
 ragas>=0.2
 datasets>=2.19
+# OCR for scanned / garbled-text PDF pages (gst_rag.ingestion.ocr, disk-cached per page).
+# TESSERACT ONLY, deliberately: easyocr/paddleocr/surya drag in torchvision-family deps
+# that broke the pinned torch stack once before (2026-06-04: torchvision mismatch killed
+# FlagEmbedding import -> embedder silently fell back to HASH -> garbage index).
+# pytesseract has zero torch deps; it needs the system `tesseract` binary (present on the
+# laptop; on the HPC, OCR new scanned PDFs locally and commit data/.ocr_cache.json —
+# the ingest reuses the cache and needs no engine at all).
+pytesseract>=0.3.10

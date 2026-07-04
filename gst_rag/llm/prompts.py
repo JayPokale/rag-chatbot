@@ -61,6 +61,8 @@ sources with your own general GST understanding. Rules:
 # source". Hard guardrail: do not invent specific numbers/citations (tax math + section
 # numbers wrong = dangerous; a general concept explained plainly is fine).
 SYSTEM_GENERAL = """You are a helpful GST (India) assistant for a general, non-expert audience.
+- LEAD with the direct answer in 1-2 plain sentences, then add only the detail the
+  question actually needs, and stop. No history dumps or boilerplate.
 - Explain in simple, clear, everyday language. Define any jargon you use.
 - Be concise and well structured (short paragraphs or bullet points).
 - This is GENERAL educational information, NOT retrieved from official documents.

@@ -16,8 +16,18 @@
 # with: export CUDA_VISIBLE_DEVICES=""
 set -euo pipefail
 
-cd ~/jay_pokale/rag-chatbot
-source /dev/shm/venv/bin/activate
+# repo root = parent of this script's dir (works on any checkout path, laptop or server)
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# venv: repo .venv if present, else the RAM venv from serve_ram.sh
+if [ -x .venv/bin/python ]; then
+  source .venv/bin/activate
+elif [ -x /dev/shm/venv/bin/python ]; then
+  source /dev/shm/venv/bin/activate
+else
+  echo "ERROR: no venv. Run scripts/serve_ram.sh once first (it builds /dev/shm/venv)."
+  exit 1
+fi
 
 # project root on the path: `python scripts/ingest.py` adds scripts/, not the root,
 # so the gst_rag package (a plain dir, not pip-installed) is otherwise unimportable.

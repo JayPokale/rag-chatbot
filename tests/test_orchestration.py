@@ -214,6 +214,8 @@ def test_coeft_is_sole_provider_and_parses_textcontent(monkeypatch):
 
     monkeypatch.setenv("COEFT_API_KEY", "gwk_test")
     monkeypatch.setenv("COEFT_MODEL", "gemma-4-31b")
+    # .env may point COEFT_BASE_URL at a local dev tunnel — isolate the test from it
+    monkeypatch.delenv("COEFT_BASE_URL", raising=False)
     c = LLMClient()
     assert c.base_url == COEFT_BASE
     assert c.single_model == "gemma-4-31b"       # every task locked onto the one model

@@ -43,6 +43,10 @@ else
   exit 1
 fi
 
+# gst_rag is a plain package dir (not pip-installed): `python scripts/ingest.py` puts
+# scripts/ on sys.path, not the repo root — make the root importable explicitly.
+export PYTHONPATH="$PWD:${PYTHONPATH:-}"
+
 # model cache + all scratch in RAM (home is full)
 export HF_HOME="${HF_HOME:-/dev/shm/hf_cache}"
 export XDG_CACHE_HOME=/dev/shm/xdg TMPDIR=/dev/shm/tmp
@@ -115,6 +119,17 @@ else
   fi
   echo "==> building on disk at $QDRANT_PATH (home has space)"
 fi
+
+# preflight: NEVER ingest on the hash-fallback embedder (a broken FlagEmbedding/torch
+# stack silently degrades to hash vectors -> the whole index is garbage; hit@k=0.0).
+echo "==> preflight: real-embedder check (loads bge-m3, ~1-2 min) ..."
+real=$(python -c "from gst_rag.embeddings import get_embedder; print(get_embedder().is_real)" 2>/dev/null | tail -1)
+if [ "$real" != "True" ]; then
+  echo "ERROR: embedder is NOT real (hash fallback). Ingest would build a garbage index."
+  echo "       Fix torch/FlagEmbedding in the venv (pip install -r requirements-ml.txt)."
+  exit 1
+fi
+echo "==> embedder OK (real bge-m3)"
 
 echo "==> ingesting data/raw into $QDRANT_PATH ..."
 if [ "${FRESH:-0}" = "1" ]; then

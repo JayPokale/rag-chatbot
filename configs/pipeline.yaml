@@ -98,10 +98,9 @@ confidence:
                             #   Set == threshold to disable the relaxation.
   spread_min: 0.05          # top1-top2 score gap floor
   abstain_message: >
-    The requested information is not present in the indexed document collection.
-    I could not ground an answer in the ingested GST corpus after exhaustive
-    retrieval, so I won't answer from memory. Please consult the CBIC portal or
-    a GST professional, or refine the question.
+    I could not find this in the indexed GST documents, and the assistant model
+    is currently unavailable for a general answer. Please try again shortly,
+    rephrase the question, or check the CBIC portal (cbic-gst.gov.in).
 
 orchestration:
   web_enabled: true         # Tier-2 official-domain web tool. ON by default: a real provider
@@ -131,14 +130,18 @@ query:
                             #   heuristic, so clean queries make NO extra LLM call.
 
 general_fallback:
-  enabled: false            # HARD OFF (production brief, docs/analysis_report.md RC-2):
-                            #   the corpus is the ONLY source of legal claims. When
-                            #   retrieval can't ground an answer after the corrective
-                            #   loop, the reply states plainly that the information is
-                            #   not present in the indexed document collection — it must
-                            #   NEVER be answered from the model's internal knowledge.
-                            #   (The official-domain web tier remains: it quotes a fetched
-                            #   official page, clearly labelled — not model memory.)
+  enabled: true             # ON (product decision 2026-07-04, reverses RC-2 hard-off):
+                            #   when the corpus CANNOT ground an answer (confidence-gate
+                            #   fail / rate-table miss / model declines for insufficient
+                            #   context), answer from the model's general knowledge,
+                            #   CLEARLY labelled — route="general", the General banner on
+                            #   top, and an unsourced-specifics warning when it names
+                            #   sections/forms. Grounded corpus answers ALWAYS win when
+                            #   retrieval passes the gate; this tier only fires after
+                            #   retrieval has already failed. Order at a miss stays:
+                            #   official-domain web tier first, then general knowledge.
+                            #   The hard abstain_message below is now the LAST resort
+                            #   (fallback disabled or no live LLM).
   temperature: 0.3          # slightly warmer than grounded (0.1) for natural language
   max_tokens: 700
 

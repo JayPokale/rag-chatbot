@@ -27,8 +27,9 @@ qdrant_data/**/*.sqlite-wal
 qdrant_data/**/*.sqlite-shm
 .pip-tmp/
 
-# ingestion/runtime caches (regenerated locally, not for repo)
-data/.ocr_cache.json
+# ingestion/runtime caches (regenerated locally, not for repo).
+# data/.ocr_cache.json IS committed on purpose: it holds the OCR'd text of scanned PDF
+# pages (44K), so server ingest reuses it and needs NO OCR engine for the known corpus.
 data/.context_cache.json
 data/.section_cache.json
 
@@ -46,3 +47,4 @@ data_cases/
 
 # scratch / ppt build artifacts
 tmp/
+.tokensave/

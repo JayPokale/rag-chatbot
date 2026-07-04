@@ -159,8 +159,9 @@ def _general_fallback_answer(query: str, qa, route_name: str, confidence: float,
     / no live LLM answered (caller then abstains). Rate + computation never reach here; they
     abstain earlier and stay exact."""
     s = get_settings()
-    # default FALSE (RC-2): answering legal questions from model memory is opt-in only,
-    # never the silent default. See docs/analysis_report.md.
+    # Config default is ON (2026-07-04): a corpus miss gets a labelled general-knowledge
+    # answer instead of a dead-end abstain. Code default stays False so a missing config
+    # fails safe. Grounded answers always take precedence — this only runs after the gate.
     if not s.p("general_fallback", "enabled", default=False):
         return None
     try:
@@ -579,12 +580,10 @@ def answer_query(query: str, history: list[dict] | None = None) -> Answer:
             return fb
         ans = Answer(
             query=query, route=route_name,
-            text="The requested information is not present in the indexed document "
-                 "collection — the retrieved provisions do not cover this question, so "
-                 "I won't answer it from memory. It may fall outside the ingested GST "
-                 "corpus (for example, historical rate schedules or very recent "
-                 "changes). Please check the relevant CBIC notification or consult a "
-                 "GST professional.",
+            text="The indexed GST documents do not cover this question, and the "
+                 "assistant model is currently unavailable for a general answer. "
+                 "Please try again shortly, rephrase the question, or check the "
+                 "relevant CBIC notification (cbic-gst.gov.in).",
             confidence=confidence, abstained=True,
             as_of=str(qa.as_of) if qa.as_of else None,
         )
@@ -846,10 +845,10 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     text = "".join(parts)
 
     # Parity with the non-stream path: a "sources don't cover this" draft gets ONE
-    # widened retry (full named-provision context), then the web tier, then an HONEST
-    # corpus-absence abstain — never the decline text itself, never model memory. The
-    # streamed draft already went out live (documented as unverified); the `final`
-    # event is authoritative and replaces it in the UI.
+    # widened retry (full named-provision context), then the web tier, then the labelled
+    # general-knowledge fallback; the hard abstain below only fires when even the
+    # fallback LLM is unavailable. The streamed draft already went out live (documented
+    # as unverified); the `final` event is authoritative and replaces it in the UI.
     if (not _is_stub(text) and _looks_insufficient(text)
             and s.p("generation", "insufficient_retry", default=True)
             and confidence >= 0.55):
@@ -869,10 +868,10 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
             return
         ans = Answer(
             query=query, route=route_name,
-            text="The requested information is not present in the indexed document "
-                 "collection — the retrieved provisions do not cover this question, so "
-                 "I won't answer it from memory. Please check the relevant CBIC "
-                 "notification or consult a GST professional.",
+            text="The indexed GST documents do not cover this question, and the "
+                 "assistant model is currently unavailable for a general answer. "
+                 "Please try again shortly, rephrase the question, or check the "
+                 "relevant CBIC notification (cbic-gst.gov.in).",
             confidence=confidence, abstained=True, as_of=as_of,
         )
         audit(clean_query, {"route": route_name, "abstained": True,

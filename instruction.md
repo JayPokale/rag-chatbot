@@ -150,30 +150,37 @@ Things to delete from home to free space:
 
 ---
 
-## Ingesting MORE documents on the server
+## Ingesting on the server — ONE command for everything
 
-The home disk is full, so **never run `scripts/ingest.py` directly** on the server (it
-writes the index + caches into `$HOME` → `[Errno 28]`). Use the wrapper:
+`scripts/ingest_all.sh` runs BOTH passes sequentially: statute/PDFs → primary index
+(`qdrant_data/`), then case-law markdown → reference index (`qdrant_data_cases/`).
+Two separate Qdrant indexes by design; case rerank scores are soft-discounted
+(`retrieval.reference_weight: 0.85`) so statute/PDF hits outweigh case-law.
 
 ```bash
 # on the compute node, with serving STOPPED (single-writer index):
-#   1. drop new PDFs / .md into data/raw/
-scp -i ~/ssh_key_coeft newdoc.pdf sobhan@103.42.201.28:~/jay_pokale/rag-chatbot/data/raw/
-
-#   2. ingest (builds ON DISK by default now that home has space, installs into qdrant_data/)
-FRESH=1 bash scripts/server_ingest.sh  # FIRST run after the 2026-07-03 chunker fixes:
-                                       # MUST be FRESH=1 (old chunks carry the buggy
-                                       # anchors). Later doc-additions: no flag needed.
-                                       # BUILD=ram bash ... = build in /dev/shm (only if
-                                       # home gets tight again). Default BUILD=disk.
-
+#   1. put new PDFs under data/raw/, case .md under data/raw/cases_md/
+#   2. run it (FIRST run after the 2026-07-03 chunker fixes MUST be FRESH=1):
+FRESH=1 CONTEXTUAL=1 bash scripts/ingest_all.sh   # CONTEXTUAL=1 = best embeddings
+                                                  #   (1 LLM context line per statute
+                                                  #   chunk; needs a live LLM key)
+#   later doc-additions: bash scripts/ingest_all.sh          (incremental, no flags)
+#   statute-only rebuild: FRESH=1 FRESH_CASES=0 bash scripts/ingest_all.sh
 #   3. restart serving
 bash scripts/serve_ram.sh
 ```
 
-The script seeds the RAM build from the existing index (only new/changed docs embed),
-runs the coverage check, and swaps the finished index into `qdrant_data/` (old copy kept
-at `qdrant_data.old`).
+The cases pass is RESUMABLE — if the Slurm job dies, re-run `ingest_all.sh`: the statute
+pass no-ops (manifest) and cases continue where they stopped. Individual wrappers
+(`server_ingest.sh`, `reingest_cases.sh`) still work standalone.
+
+**OCR:** scanned / garbled PDF pages are auto-OCR'd at ingest (engines in
+`requirements-ml.txt`: easyocr GPU-capable, pytesseract where the system binary exists;
+per-page disk cache at `data/.ocr_cache.json`). The `/dev/shm` venv picks these up
+automatically on the next `serve_ram.sh` rebuild after `git pull`.
+
+Time on the A100: statute ~15-25 min (+15-40 with CONTEXTUAL=1); cases ~30-45 min —
+grab a 3h Slurm allocation to be comfortable.
 
 **Git divergence warning:** `qdrant_data/` is tracked in git. After a server-side ingest
 the server's index is newer than the repo's — commit+push it *from the server*
@@ -189,7 +196,9 @@ the server's index is newer than the repo's — commit+push it *from the server*
 | `scripts/serve_demo.sh` | Core server script (index→RAM, uvicorn, cloudflared). Called by serve_ram.sh. |
 | `scripts/server_setup.sh` | One-time bootstrap: builds persistent `.venv` in repo dir. Use only if home disk has space. |
 | `scripts/deploy.sh` | Repeatable pull+restart for systemd-managed deployments. |
-| `scripts/server_ingest.sh` | Add new docs on the server: RAM-built incremental ingest → swap into `qdrant_data/`. |
+| `scripts/ingest_all.sh` | **One-command full ingest**: statute/PDFs → `qdrant_data/`, then cases → `qdrant_data_cases/`. |
+| `scripts/server_ingest.sh` | Statute-only pass: disk-built incremental ingest → swap into `qdrant_data/`. |
+| `scripts/reingest_cases.sh` | Cases-only pass: headnote-only chunks → `qdrant_data_cases/` (resumable). |
 | `deploy/gst-rag.service` | systemd unit (not usable without sudo; documented for future reference). |
 
 ---

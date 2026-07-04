@@ -229,10 +229,12 @@ class LLMClient:
                 fb_model = fb["small"] if model == "small" else fb["primary"]
             try:
                 log.warning("falling back to %s model=%s", fb["base_url"], fb_model)
-                out = self._post(fb["base_url"], fb["api_key"], fb_model,
-                                 msgs, temperature, max_tokens, self._reff(fb_model), self._verify)
-                self._cb_fails = 0  # a working fallback resets the breaker
-                return out
+                # NOTE: a working fallback does NOT reset the breaker — the counter
+                # tracks PRIMARY health only. Resetting here kept the breaker from ever
+                # opening while the primary was down but the fallback was fine, so every
+                # call kept paying the dead-primary timeout first.
+                return self._post(fb["base_url"], fb["api_key"], fb_model,
+                                  msgs, temperature, max_tokens, self._reff(fb_model), self._verify)
             except Exception as e2:  # pragma: no cover
                 log.error("LLM fallback (%s) failed: %s", fb["base_url"], e2)
         return self._stub(prompt)

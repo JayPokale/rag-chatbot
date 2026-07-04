@@ -1,5 +1,4 @@
 """End-to-end smoke test on in-memory backends (no infra, no live LLM)."""
-import pytest
 from gst_rag.ingestion import ingest_path
 from gst_rag.config import DATA_DIR
 from gst_rag.pipeline import answer_query
@@ -17,12 +16,17 @@ def test_ingest_and_query():
 
 
 def test_rate_query_exact():
-    if not (DATA_DIR / "rates_seed.json").exists():
-        pytest.skip("rates_seed.json not present — rate-exactness test skipped")
+    # Seed a KNOWN synthetic row so the test asserts real exactness. (It used to load
+    # rates_seed.json — which contains no HSN 2523 — so the lookup always abstained and
+    # the test only checked the route name. A rate-route test must verify the rate.)
     from gst_rag.rates.db import get_rates_db
     from gst_rag.schema import RateRow
-    import json
-    rows = [RateRow(**r) for r in json.loads((DATA_DIR / "rates_seed.json").read_text())]
-    get_rates_db().upsert(rows)
+    get_rates_db().upsert([RateRow(
+        hsn_code="2523", description="Portland cement (test row)",
+        cgst=9.0, sgst=9.0, igst=18.0, notification_ref="test/seed",
+    )])
     ans = answer_query("GST rate on cement HSN 2523")
     assert ans.route == "rate"
+    assert ans.abstained is False
+    assert "HSN 2523" in ans.text and "18% GST" in ans.text
+    assert ans.citations and ans.citations[0].doc_type == "rate_schedule"
