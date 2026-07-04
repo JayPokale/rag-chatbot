@@ -108,14 +108,26 @@ def test_orchestrate_web_on_fact_uses_web(monkeypatch):
         set_provider(None)
 
 
-def test_orchestrate_web_on_nonfact_skips_web(monkeypatch):
+def test_orchestrate_web_on_conceptual_now_uses_web(monkeypatch):
+    # Policy change 2026-07-05: on a corpus MISS, an official-source lookup beats model
+    # memory for ANY substantive question — including conceptual ones like "free samples"
+    # that used to skip the web and answer wrongly. So a conceptual miss now tries web.
     monkeypatch.setattr("gst_rag.orchestration.web.get_settings", lambda: _Cfg(web=True))
-    set_provider(lambda q, allow: WebResult("portal", "https://gst.gov.in/x", "t"))
+    monkeypatch.setattr("gst_rag.llm.generate.web_summarize", lambda q, src, url: src)
+    set_provider(lambda q, allow: WebResult("official page text", "https://cbic-gst.gov.in/x", "t"))
     try:
-        a = orchestrate_fallback("what is ITC", _QA("what is ITC"), "provision", 0.2, general_fn=_gen)
-        assert a.route == "general"                        # conceptual -> no web lookup
+        a = orchestrate_fallback("is GST applicable on free samples",
+                                 _QA("is GST applicable on free samples"), "provision", 0.2, general_fn=_gen)
+        assert a.route == "web" and "official page text" in a.text
     finally:
         set_provider(None)
+
+
+def test_should_try_web_broad_but_skips_trivial():
+    from gst_rag.orchestration.orchestrator import should_try_web
+    assert should_try_web(_QA("is GST applicable on free samples")) is True
+    assert should_try_web(_QA("what is ITC")) is True
+    assert should_try_web(_QA("hi")) is False              # trivially short -> skip
 
 
 def test_orchestrate_web_on_but_provider_none_is_general(monkeypatch):
@@ -252,3 +264,17 @@ def test_strip_think_handles_tagged_and_unclosed():
     assert _strip_think("<think>plan</think>\n\nThe answer is 18%.") == "The answer is 18%."
     assert _strip_think("noise <think>cut to end (budget)") == "noise"   # unclosed
     assert _strip_think("plain answer") == "plain answer"
+
+
+def test_provider_extracts_pdf_text():
+    # Official circulars are PDFs; the provider must extract their text (not return raw
+    # %PDF bytes). Build a tiny PDF in-memory and check extraction.
+    import fitz  # PyMuPDF
+    from gst_rag.orchestration.providers import _pdf_to_text
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Circular 92: free samples are not a supply without consideration.")
+    data = doc.tobytes()
+    text = _pdf_to_text(data)
+    assert "free samples" in text.lower()
+    assert "%PDF" not in text

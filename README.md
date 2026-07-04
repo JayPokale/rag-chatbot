@@ -613,8 +613,25 @@ python -m gst_rag.integrity --check    # distribution-integrity gate (LICENSE/NO
 
 Coverage spans ingestion, chunking, retrieval/RRF, routing, graph + SQL retrieval, the
 deterministic calculators, hybrid calc+context, the citation resolver, bitemporal rate
-retrieval + document extraction, the API, integrity/version metadata, and regression guards
-(e.g. `test_no_model_knowledge`, `test_compute_hybrid`, `test_rates_extraction`).
+retrieval + document extraction, the web/orchestration tier, the API, integrity/version
+metadata, and regression guards (e.g. `test_no_model_knowledge`, `test_compute_hybrid`,
+`test_rates_extraction`, `test_query_log`).
+
+**Query log** — every answered query is logged (question, full answer, route, confidence,
+and the exact documents cited) to `data/query_log/<date>.jsonl` for quality review:
+
+```bash
+python scripts/show_query_log.py --full        # review recent Q/A + citations
+python scripts/show_query_log.py --csv > log.csv
+```
+
+Disable with `GST_QUERY_LOG=off` or `logging.query_log: false`.
+
+**Internet fallback** — on a corpus miss for any substantive question, the pipeline searches
+**official GST domains only** (CBIC / GST portal / PIB), fetches the top result (HTML *or*
+PDF — circulars are PDFs), and answers from it, clearly labelled, before falling back to
+general knowledge. This is what corrects answers the corpus can't ground (e.g. "GST on free
+samples" → CBIC Circular 92). Toggle with `orchestration.web_enabled` / `GST_WEB_PROVIDER`.
 
 ## 🔁 CI / CD
 

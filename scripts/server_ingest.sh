@@ -71,6 +71,20 @@ fi
 if [ "${CONTEXTUAL:-0}" = "1" ]; then
   export CONTEXTUAL_RETRIEVAL=true
   export CONTEXTUAL_WORKERS="${CONTEXTUAL_WORKERS:-6}"
+
+  # --- Ingestion LLM = the on-cluster vLLM (Qwen2.5-14B-AWQ) by default ---
+  # The per-chunk contextual calls run best against the local vLLM: free, fast, no cloud
+  # rate limits. We BLANK the cloud keys (empty string, not unset — python-dotenv won't
+  # re-populate an env var that is already present) so the client picks the LLM_BASE_URL
+  # path. Override INGEST_LLM_URL / INGEST_LLM_MODEL, or set INGEST_LLM=cloud to use .env.
+  if [ "${INGEST_LLM:-local}" != "cloud" ]; then
+    export COEFT_API_KEY="" GROQ_API_KEY="" GROQ_API_KEY_2="" OPENROUTER_API_KEY="" GST_SINGLE_MODEL=""
+    export LLM_BASE_URL="${INGEST_LLM_URL:-http://slurm-comp01:8001/v1}"
+    export LLM_MODEL="${INGEST_LLM_MODEL:-Qwen/Qwen2.5-14B-Instruct-AWQ}"
+    export LLM_MODEL_SMALL="$LLM_MODEL"
+    export LLM_API_KEY="${INGEST_LLM_KEY:-vllm-local}"   # non-empty so the client is "real"
+    echo "==> ingest LLM -> $LLM_BASE_URL ($LLM_MODEL)"
+  fi
   # chunks are budgeted to ~512 tokens; the prepended context line (~40 tok) would
   # silently TRUNCATE the chunk tail at encode time. bge-m3 handles 8192; 1024 is
   # ample and cheap on the A100.

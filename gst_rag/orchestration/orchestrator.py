@@ -57,6 +57,19 @@ def wants_fresh_facts(qa) -> bool:
     return bool(_FACT_CUE.search(getattr(qa, "raw", "") or "")) or _names_provision(qa)
 
 
+def should_try_web(qa) -> bool:
+    """Whether to consult the official-domain web tier on a corpus MISS.
+
+    Broadened 2026-07-05 (owner: use internet search to catch wrong answers): we reach
+    this only AFTER grounded retrieval already failed, so an official-source lookup beats
+    the model's memory for ANY substantive GST question — not just recency/named-provision
+    ones. The earlier fact-cue-only gate let conceptual questions ('is GST applicable on
+    free samples?') skip the web and answer wrongly from memory. Now the web tier fires for
+    any query with real content; only trivially short/empty queries skip it."""
+    q = (getattr(qa, "raw", "") or "").strip()
+    return len(q.split()) >= 2
+
+
 def _is_stub(text: str) -> bool:
     return text.lstrip().startswith("[STUB ANSWER")
 
@@ -106,7 +119,7 @@ def orchestrate_fallback(
     tier can answer open-book instead of purely from memory. With the web tool off (the
     default), this is exactly `general_fn` — no behaviour change until the web tier is
     explicitly enabled AND a provider is registered."""
-    if web_enabled() and wants_fresh_facts(qa):
+    if web_enabled() and should_try_web(qa):
         wr = search_official(query)
         if wr is not None:
             ans = _answer_from_web(query, qa, wr, confidence)

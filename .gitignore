@@ -50,3 +50,4 @@ tmp/
 .tokensave/
 data/rates_extracted.json
 gst_rag/_build_stamp.py
+data/query_log/

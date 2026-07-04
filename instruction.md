@@ -174,6 +174,16 @@ The cases pass is RESUMABLE — if the Slurm job dies, re-run `ingest_all.sh`: t
 pass no-ops (manifest) and cases continue where they stopped. Individual wrappers
 (`server_ingest.sh`, `reingest_cases.sh`) still work standalone.
 
+**Contextual ingest LLM:** with `CONTEXTUAL=1`, the per-chunk context calls default to the
+on-cluster vLLM at `http://slurm-comp01:8001/v1` (model `Qwen/Qwen2.5-14B-Instruct-AWQ`) —
+free, fast, no cloud rate limits. Verify it's up first:
+```bash
+curl http://slurm-comp01:8001/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"model":"Qwen/Qwen2.5-14B-Instruct-AWQ","messages":[{"role":"user","content":"Say hello!"}]}'
+```
+Override with `INGEST_LLM_URL` / `INGEST_LLM_MODEL`, or `INGEST_LLM=cloud` to use the `.env`
+cloud keys instead. The ingest script blanks the cloud keys so the client uses this endpoint.
+
 **OCR:** scanned / garbled PDF pages are auto-OCR'd at ingest (engines in
 `requirements-ml.txt`: easyocr GPU-capable, pytesseract where the system binary exists;
 per-page disk cache at `data/.ocr_cache.json`). The `/dev/shm` venv picks these up

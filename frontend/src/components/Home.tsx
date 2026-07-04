@@ -8,12 +8,12 @@ export function Home({ onPick: _onPick }: { onPick: (text: string) => void }) {
         <span className="text-muted-foreground">Multi-route RAG · grounded · cited</span>
       </div>
 
-      <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">
+      <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
         Ask a <span className="text-gradient">GST</span> question
       </h1>
       <p className="mt-4 max-w-md text-sm leading-relaxed text-muted-foreground">
-        Grounded in GST Acts, Rules and Notifications. Cited to primary source. Abstains when confidence
-        is low. Open-source models only.
+        Grounded in GST Acts, Rules and Notifications, cited to the primary source. Checks official
+        sources online when the documents fall short. Open-source models only.
       </p>
     </div>
   );

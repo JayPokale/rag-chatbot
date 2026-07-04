@@ -249,6 +249,12 @@ api:
   max_query_chars: 2000    # reject queries longer than this (HTTP 413)
   max_history_turns: 24    # reject histories longer than this (HTTP 413); 12 exchanges
 
+logging:
+  query_log: true           # rich per-query log (question, full answer, route, confidence,
+                            #   cited documents) → data/query_log/<date>.jsonl for quality
+                            #   review + model iteration. Disable with GST_QUERY_LOG=off.
+                            #   Inspect: python scripts/show_query_log.py [--full] [-n N]
+
 integrity:
   legal_check: warn         # distribution-integrity check for LICENSE/NOTICE at startup:
                             #   warn  = log a clear warning if missing, keep running (default)

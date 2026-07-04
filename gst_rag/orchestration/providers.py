@@ -23,14 +23,16 @@ from .web import WebResult, is_official
 
 log = get_logger("orchestration.providers")
 
-_DDG_HTML = "https://html.duckduckgo.com/html/"
+# DuckDuckGo has two scrape-friendly endpoints; the HTML one rate-limits aggressively, so
+# we fall back to the lighter `lite` endpoint (different throttle bucket) for resilience.
+_DDG_ENDPOINTS = ["https://html.duckduckgo.com/html/", "https://lite.duckduckgo.com/lite/"]
 _UA = "Mozilla/5.0 (compatible; GST-RAG/1.0; +official-source-lookup)"
 _TIMEOUT = 8.0
 _MAX_TEXT = 3000
 
-# DDG result anchors: <a ... class="result__a" href="...">.  The href is often a
-# redirect like //duckduckgo.com/l/?uddg=<urlencoded-target> — unwrap it.
-_ANCHOR = re.compile(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"', re.I)
+# DDG result anchors. The HTML endpoint uses class="result__a"; the lite endpoint uses
+# plain <a href> in a results table. Match both, then keep only allowlisted hosts.
+_ANCHOR = re.compile(r'<a[^>]+href="([^"]+)"[^>]*>', re.I)
 _TAG = re.compile(r"<[^>]+>")
 _SCRIPT_STYLE = re.compile(r"<(script|style)[^>]*>.*?</\1>", re.I | re.S)
 _WS = re.compile(r"\s+")
@@ -53,30 +55,59 @@ def _site_filter(allowlist: list[str]) -> str:
 
 
 def _search(query: str, allowlist: list[str]) -> Optional[str]:
-    """Return the first official-domain result URL for the query, or None."""
+    """Return the first official-domain result URL for the query, or None. Tries each DDG
+    endpoint in turn (the HTML one throttles; the lite one is a separate bucket)."""
     import httpx
 
     q = query.strip() + _site_filter(allowlist)
-    r = httpx.post(
-        _DDG_HTML, data={"q": q}, headers={"User-Agent": _UA},
-        timeout=_TIMEOUT, follow_redirects=True,
-    )
-    r.raise_for_status()
-    for href in _ANCHOR.findall(r.text):
-        url = _unwrap(href)
-        if is_official(url):                       # pre-filter to an official source
-            return url
+    for endpoint in _DDG_ENDPOINTS:
+        try:
+            r = httpx.post(
+                endpoint, data={"q": q}, headers={"User-Agent": _UA},
+                timeout=_TIMEOUT, follow_redirects=True,
+            )
+            r.raise_for_status()
+        except Exception as e:
+            log.debug("DDG endpoint %s failed: %s", endpoint, e)
+            continue
+        for href in _ANCHOR.findall(r.text):
+            url = _unwrap(href)
+            if is_official(url):                   # pre-filter to an official source
+                return url
     return None
 
 
+def _pdf_to_text(data: bytes) -> str:
+    """Extract text from a PDF fetched from an official source. Many CBIC circulars /
+    notifications (e.g. Circular 92 on free samples) are PDFs; without this the fetcher
+    returned raw '%PDF…' bytes and the summariser had nothing to work with."""
+    try:
+        import fitz  # PyMuPDF (already a project dep)
+        doc = fitz.open(stream=data, filetype="pdf")
+        parts = []
+        for page in doc:
+            parts.append(page.get_text())
+            if sum(len(p) for p in parts) > _MAX_TEXT * 2:
+                break
+        return _WS.sub(" ", " ".join(parts)).strip()
+    except Exception as e:
+        log.warning("PDF text extraction failed: %s", e)
+        return ""
+
+
 def _fetch_text(url: str) -> tuple[str, str]:
-    """Fetch a page and strip it to plain text. Returns (text, final_url)."""
+    """Fetch a page and strip it to plain text. Handles HTML and PDF (official circulars /
+    notifications are often PDFs). Returns (text, final_url)."""
     import httpx
 
     r = httpx.get(
         url, headers={"User-Agent": _UA}, timeout=_TIMEOUT, follow_redirects=True,
     )
     r.raise_for_status()
+    ctype = r.headers.get("content-type", "").lower()
+    is_pdf = "application/pdf" in ctype or url.lower().endswith(".pdf") or r.content[:5] == b"%PDF-"
+    if is_pdf:
+        return _pdf_to_text(r.content)[:_MAX_TEXT], str(r.url)
     html = _SCRIPT_STYLE.sub(" ", r.text)
     text = _WS.sub(" ", _TAG.sub(" ", html)).strip()
     return text[:_MAX_TEXT], str(r.url)

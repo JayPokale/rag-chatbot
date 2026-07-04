@@ -11,7 +11,7 @@ from .llm.confidence import names_top_provision, reference_dominated, score_conf
 from .llm.debate import debate, needs_debate
 from .llm.generate import general_supplement, generate_answer
 from .llm.verifier import verify
-from .logging_utils import audit, get_logger, trace
+from .logging_utils import audit, get_logger, log_answer, trace
 from .query import route, understand
 from .query.condense import condense
 from .query.normalize import normalize_query
@@ -401,6 +401,20 @@ def _crag_loop(hits: list, qa, r: Route, route_name: str) -> tuple[list, bool]:
 
 
 def answer_query(query: str, history: list[dict] | None = None) -> Answer:
+    """Public entry point. Wraps the implementation so EVERY return path (chitchat, cache,
+    rate, computation, abstain, web, general, grounded) lands one rich record in the query
+    log — the log the owner reviews for answer quality."""
+    import time as _t
+    t0 = _t.perf_counter()
+    ans = _answer_query_impl(query, history)
+    try:
+        log_answer(query, ans, latency_ms=(_t.perf_counter() - t0) * 1000)
+    except Exception:
+        pass
+    return ans
+
+
+def _answer_query_impl(query: str, history: list[dict] | None = None) -> Answer:
     import uuid
     s = get_settings()
     query_id = str(uuid.uuid4())
@@ -723,6 +737,10 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     yield _status("route", _ROUTE_STATUS.get(r.value, "Searching the law"))
 
     def _final(ans: Answer):
+        try:
+            log_answer(query, ans)     # same rich query-log record as the non-stream path
+        except Exception:
+            pass
         return {"type": "final", "answer": ans.model_dump(mode="json")}
 
     # --- chitchat: direct reply, no token stream ---
