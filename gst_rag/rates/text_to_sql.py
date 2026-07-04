@@ -31,9 +31,14 @@ def answer_rate_query(qa: QueryAnalysis) -> Answer:
     lines, cites = [], []
     for i, r in enumerate(rows[:5], 1):
         total = r.cgst + r.sgst if r.cgst else r.igst
+        # every rate names the notification it came from (document provenance), so a
+        # reader never sees a bare number with no source.
+        src = f" — Notification {r.notification_ref}" if r.notification_ref else ""
+        eff = f", w.e.f. {r.effective_date}" if r.effective_date else ""
         lines.append(
             f"- {r.description} (HSN {r.hsn_code}): {total:.0f}% GST "
-            f"(CGST {r.cgst:.1f}% + SGST {r.sgst:.1f}% / IGST {r.igst:.1f}%) [{i}]"
+            f"(CGST {r.cgst:.1f}% + SGST {r.sgst:.1f}% / IGST {r.igst:.1f}%)"
+            f"{src}{eff} [{i}]"
         )
         cites.append(
             Citation(

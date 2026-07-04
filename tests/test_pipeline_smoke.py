@@ -10,7 +10,10 @@ def test_ingest_and_query():
         ingest_path(p)
     ans = answer_query("What is the GST treatment of input tax credit for motor vehicles?")
     assert ans.query
-    assert ans.route in ("provision", "multi_hop", "cache")
+    # "general" is a valid outcome now (general_fallback ON): on a weak/hash-embedder
+    # substrate retrieval can't ground, so the pipeline routes to the labelled general
+    # answer instead of abstaining. All are legitimate routed answers.
+    assert ans.route in ("provision", "multi_hop", "cache", "general")
     # citations present even in stub mode
     assert isinstance(ans.citations, list)
 

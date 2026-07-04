@@ -100,7 +100,10 @@ def ingest_path(path: Path, source_url: str | None = None) -> int:
 
             rate_rows = extract_rate_tables(path, meta)
             if rate_rows:
-                get_rates_db().upsert(rate_rows)
+                # persist_extracted (not upsert): document rates become the authoritative,
+                # cross-process source of truth in data/rates_extracted.json; rows with no
+                # notification reference are dropped so every served rate traces to a doc.
+                get_rates_db().persist_extracted(rate_rows)
         except Exception as e:
             log.debug("rate table extraction skipped for %s: %s", path.name, e)
 

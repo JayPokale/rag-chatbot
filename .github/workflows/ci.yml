@@ -10,31 +10,39 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # v5 / v6 run on Node 24 (v4 / v5 ran on the now-deprecated Node 20).
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Install light deps
+      - name: Install
         run: |
           python -m pip install --upgrade pip
-          # Core-only install: the suite tolerates absent ML deps (degrades to fallbacks),
+          # Core-only deps: the suite tolerates absent ML deps (degrades to fallbacks),
           # so CI stays fast and doesn't pull torch. Heavy ML lives in requirements-ml.txt.
           pip install -r requirements.txt
           pip install pytest
+          # Editable install so the console-script `pytest` can import the repo-root
+          # `gst_rag` package. Without this, conftest.py's `import gst_rag` fails at
+          # startup -> pytest usage error (exit 4). This is the fix for that failure.
+          pip install -e .
+      - name: Verify legal files present (distribution integrity)
+        run: python -m gst_rag.integrity --check
       - name: Run tests
         run: pytest -q
 
   preflight:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Install light deps
+      - name: Install
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install -e .
       - name: Embedder preflight guard
         # The hash-fallback embedder silently served garbage retrieval once (the P0). This
         # asserts the guard still trips when real models are required but absent.
@@ -55,5 +63,5 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: echo "Run scripts/eval_batch.py against a machine with models + index."

@@ -119,17 +119,48 @@ export function useChats() {
 
   const select = useCallback((id: string) => setActiveId(id), []);
 
-  const remove = useCallback(
-    (id: string) => {
+  // Remove one or many chats. Returns the removed chats (with their original index) so
+  // the caller can offer Undo. A brand-new empty chat is created if the list would empty.
+  const removeMany = useCallback(
+    (ids: string[]): { chat: Chat; index: number }[] => {
+      const set = new Set(ids);
+      let removed: { chat: Chat; index: number }[] = [];
       setChats((prev) => {
-        const next = prev.filter((c) => c.id !== id);
+        removed = prev
+          .map((c, index) => ({ chat: c, index }))
+          .filter(({ chat }) => set.has(chat.id));
+        const next = prev.filter((c) => !set.has(c.id));
         const safe = next.length ? next : [newChat()];
-        if (id === activeId) setActiveId(safe[0].id);
+        if (set.has(activeId)) setActiveId(safe[0].id);
         return safe;
       });
+      return removed;
     },
     [activeId],
   );
+
+  const remove = useCallback(
+    (id: string) => removeMany([id]),
+    [removeMany],
+  );
+
+  // Re-insert previously removed chats at their original positions (Undo).
+  const restore = useCallback((items: { chat: Chat; index: number }[]) => {
+    if (!items.length) return;
+    setChats((prev) => {
+      const next = [...prev];
+      // insert in ascending index order so positions stay correct
+      [...items]
+        .sort((a, b) => a.index - b.index)
+        .forEach(({ chat, index }) => {
+          if (!next.some((c) => c.id === chat.id)) {
+            next.splice(Math.min(index, next.length), 0, chat);
+          }
+        });
+      return next;
+    });
+    setActiveId(items[0].chat.id);
+  }, []);
 
   const rename = useCallback((id: string, title: string) => {
     const t = title.trim();
@@ -173,5 +204,6 @@ export function useChats() {
     );
   }, []);
 
-  return { chats, active, activeId, create, select, remove, rename, addTurn, updateLast, removeLast };
+  return { chats, active, activeId, create, select, remove, removeMany, restore,
+           rename, addTurn, updateLast, removeLast };
 }

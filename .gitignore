@@ -48,3 +48,5 @@ data_cases/
 # scratch / ppt build artifacts
 tmp/
 .tokensave/
+data/rates_extracted.json
+gst_rag/_build_stamp.py

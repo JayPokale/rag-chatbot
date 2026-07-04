@@ -603,7 +603,71 @@ flowchart TD
 
 ---
 
+## 🧪 Testing
+
+```bash
+pytest -q                              # full suite (core-only; ML degrades to fallbacks)
+python scripts/smoke_queries.py        # live response battery, one query per route
+python -m gst_rag.integrity --check    # distribution-integrity gate (LICENSE/NOTICE)
+```
+
+Coverage spans ingestion, chunking, retrieval/RRF, routing, graph + SQL retrieval, the
+deterministic calculators, hybrid calc+context, the citation resolver, bitemporal rate
+retrieval + document extraction, the API, integrity/version metadata, and regression guards
+(e.g. `test_no_model_knowledge`, `test_compute_hybrid`, `test_rates_extraction`).
+
+## 🔁 CI / CD
+
+`.github/workflows/ci.yml` runs on every push/PR (`actions/checkout@v5`,
+`setup-python@v6` — Node 24 runtimes):
+
+- **tests** — installs core deps + `pip install -e .` (the editable install is what lets
+  the `pytest` console script import the repo-root `gst_rag` package; without it, conftest
+  import fails → pytest usage error, exit 4), verifies legal files, runs `pytest`.
+- **preflight** — asserts the real-model guard trips when `REQUIRE_REAL_MODELS=true` and
+  models are absent (prevents a silent hash-embedder index).
+- **eval** — manual (`workflow_dispatch`); needs live models + a built index.
+
+## 🏷️ Authorship & licensing
+
+Author **Jay Pokale** · <https://jaypokale.me> · © Jay Pokale. See `LICENSE` and `NOTICE`.
+Version/build/commit are surfaced in the **About page**, the footer, `/health` (`build`
+block), startup logs, Docker OCI labels, and the browser console — single source of truth in
+`gst_rag/version.py`. A **transparent, documented** startup check verifies `LICENSE`/`NOTICE`
+ship with the distribution (`gst_rag/integrity.py`; warn by default, configurable via
+`GST_LEGAL_CHECK`). It never disables the app or phones home — see
+[`docs/legal-verification.md`](docs/legal-verification.md), which also covers updating the
+copyright after a formal ownership transfer.
+
+## 📥 Ingestion
+
+Full guide: [`docs/INGESTION.md`](docs/INGESTION.md). One-command server ingest:
+
+```bash
+FRESH=1 CONTEXTUAL=1 bash scripts/ingest_all.sh   # statute → primary index, then cases → reference
+```
+
+Rates are **extracted from official notifications at ingest** (not a fixed seed) and cite
+their source; `rates_seed.json` is bootstrap-only (`GST_RATES_SEED=off` for pure-document).
+
+## ⚠️ Known limitations
+
+- Free-tier LLM throttling (429) caps burst throughput; debate + always-on verifier are
+  off by default for that reason. Self-host on the A100 to lift it.
+- Contextual retrieval + case-law index need a manual server ingest (not shipped in git).
+- Rate extraction depends on table quality in the source PDF; merged-cell schedules are
+  skipped (logged), not guessed.
+- The hierarchical controller, ColBERT, MMR, and rerank calibration are built but
+  default-off pending an eval that proves each wins on this corpus.
+
+## 🔭 Future work
+
+Provision-version store (point-in-time amendment consolidation), Postgres-backed rate
+audit trail, feedback→fine-tune loop, Langfuse tracing, and validating the dormant
+retrieval tiers once a self-hosted LLM removes the eval bottleneck.
+
 ## ⚠️ Disclaimer
 
 Generated answers are **informational, not legal advice.** Always verify against the primary source.
-Low-confidence queries abstain and route to human review.
+Low-confidence queries fall back to a clearly-labelled general answer or abstain; they never
+fabricate citations.

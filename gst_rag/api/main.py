@@ -83,6 +83,17 @@ def _bootstrap_corpus() -> None:
     + rate seed in-process so the API has data. No-op once a real Qdrant holds data.
     """
     from ..health import enforce_real_models
+    from ..integrity import verify_legal_files
+    from ..logging_utils import get_logger
+    from ..version import banner
+
+    # startup banner (author/version/build) — transparent, printed to the logs
+    get_logger("startup").info(banner())
+    # distribution-integrity: verify LICENSE/NOTICE ship with this copy. warn-mode by
+    # default (logs + keeps running); GST_LEGAL_CHECK=error to fail fast. Documented in
+    # docs/legal-verification.md. Never disables the app, never phones home.
+    verify_legal_files()
+
     enforce_real_models()  # no-op unless REQUIRE_REAL_MODELS=true
 
     # 4.1: refuse to boot a production deployment still using the shipped default secret
@@ -246,10 +257,15 @@ def health(deep: bool = False) -> dict:
     from ..health import model_status
     from ..rates.db import get_rates_db
 
+    from ..integrity import missing_legal_files
+    from ..version import build_info
+
     store = get_store()
     cache = get_cache()
     return {
         "status": "ok",
+        "build": build_info(),                                           # About/version block
+        "legal_files_ok": not missing_legal_files(),                     # distribution integrity
         "indexed_chunks": store.count(),
         "graph_provisions": get_graph().node_count(),
         "backends": {

@@ -230,6 +230,16 @@ crag:
 
 ingestion:
   rate_table_extraction: true   # auto-extract rate schedule tables from notifications (6.C)
+                                #   -> persisted to data/rates_extracted.json (authoritative,
+                                #   cross-process, Postgres-optional). rates/db.py.
+
+rates:
+  allow_seed_bootstrap: true    # data/rates_seed.json is a HAND-WRITTEN bootstrap for
+                                #   offline dev, used ONLY when no document-extracted rates
+                                #   exist yet. Set false (or env GST_RATES_SEED=off) for a
+                                #   pure-document deployment where every rate must come from
+                                #   an ingested notification. No rate is ever fabricated at
+                                #   answer time; each returned rate cites its notification.
 
 definition_linking:
   enabled: true             # append §2 definition chunks to generation context (6.B)
@@ -238,6 +248,15 @@ definition_linking:
 api:
   max_query_chars: 2000    # reject queries longer than this (HTTP 413)
   max_history_turns: 24    # reject histories longer than this (HTTP 413); 12 exchanges
+
+integrity:
+  legal_check: warn         # distribution-integrity check for LICENSE/NOTICE at startup:
+                            #   warn  = log a clear warning if missing, keep running (default)
+                            #   error = raise at startup if missing (fail fast/loud)
+                            #   off   = skip the check
+                            #   Overridden by env GST_LEGAL_CHECK. Transparent + documented
+                            #   (docs/legal-verification.md); never disables the app or
+                            #   phones home. gst_rag/integrity.py.
 
 trace:
   enabled: false            # per-stage JSONL tracing; off in prod (6.K)

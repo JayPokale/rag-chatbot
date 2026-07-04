@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { Menu, PanelLeftClose, CircleDot, CircleOff, Plus } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Menu, PanelLeftClose, CircleDot, CircleOff, Plus, ArrowLeft } from "lucide-react";
 import { streamQuery, healthApi, type StreamStatus } from "@/lib/api";
-import { useChats, toHistory } from "@/lib/chats";
+import { useChats, toHistory, type Chat } from "@/lib/chats";
 import { Sidebar } from "@/components/Sidebar";
 import { Home } from "@/components/Home";
 import { AnswerCard } from "@/components/AnswerCard";
@@ -9,28 +9,89 @@ import { Composer } from "@/components/Composer";
 import { Thinking } from "@/components/Thinking";
 import { ActivityTrail } from "@/components/ActivityTrail";
 import { DocumentViewer, type DocRequest } from "@/components/DocumentViewer";
+import { About } from "@/components/About";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { UndoToast } from "@/components/UndoToast";
+import { AnswerSkeleton } from "@/components/Skeleton";
+import { logAttribution } from "@/lib/appMeta";
+
+type PendingDelete = { ids: string[]; label: string };
+type Removed = { chat: Chat; index: number }[];
 
 export default function App() {
-  const { chats, active, activeId, create, select, remove, rename, addTurn, updateLast, removeLast } =
-    useChats();
+  const {
+    chats, active, activeId, create, select, remove, removeMany, restore,
+    rename, addTurn, updateLast, removeLast,
+  } = useChats();
   const [busy, setBusy] = useState(false);
   const [sidebar, setSidebar] = useState(false);
+  const [view, setView] = useState<"chat" | "about">("chat");
   const [docReq, setDocReq] = useState<DocRequest | null>(null);
   const [steps, setSteps] = useState<StreamStatus[]>([]);
   const [health, setHealth] = useState<{ ok: boolean; chunks: number } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const [undo, setUndo] = useState<{ message: string; removed: Removed } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const inflightId = useRef<string>("");
 
   useEffect(() => {
+    logAttribution();          // transparent authorship credit in the console
     healthApi()
       .then((h) => setHealth({ ok: true, chunks: h.indexed_chunks }))
       .catch(() => setHealth({ ok: false, chunks: 0 }));
   }, []);
 
+  // confirm-then-delete, with Undo. requestDelete opens the dialog; confirmDelete runs it.
+  const requestDelete = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    const label = ids.length === 1
+      ? (chats.find((c) => c.id === ids[0])?.title ?? "this chat")
+      : `${ids.length} chats`;
+    setPendingDelete({ ids, label });
+  }, [chats]);
+
+  const confirmDelete = useCallback(() => {
+    if (!pendingDelete) return;
+    const removed = pendingDelete.ids.length === 1
+      ? remove(pendingDelete.ids[0])
+      : removeMany(pendingDelete.ids);
+    setUndo({
+      message: pendingDelete.ids.length === 1
+        ? "Chat deleted." : `${pendingDelete.ids.length} chats deleted.`,
+      removed,
+    });
+    setPendingDelete(null);
+  }, [pendingDelete, remove, removeMany]);
+
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [active?.turns.length, busy]);
+
+  // Keyboard shortcuts: Ctrl/Cmd+B new chat, Ctrl/Cmd+/ focus composer, Esc closes
+  // dialogs / the About view. Ignored while typing in an input (except Escape).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = /^(INPUT|TEXTAREA)$/.test((e.target as HTMLElement)?.tagName ?? "");
+      if (e.key === "Escape") {
+        if (pendingDelete) setPendingDelete(null);
+        else if (view === "about") setView("chat");
+        return;
+      }
+      if (typing) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        create();
+        setView("chat");
+      } else if (mod && e.key === "/") {
+        e.preventDefault();
+        document.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [create, pendingDelete, view]);
 
   async function ask(query: string) {
     const q = query.trim();
@@ -102,10 +163,16 @@ export default function App() {
           }}
           onSelect={(id) => {
             select(id);
+            setView("chat");
             setSidebar(false);
           }}
           onRename={rename}
-          onDelete={remove}
+          onDelete={(id) => requestDelete([id])}
+          onDeleteMany={requestDelete}
+          onAbout={() => {
+            setView("about");
+            setSidebar(false);
+          }}
         />
       </div>
 
@@ -124,7 +191,16 @@ export default function App() {
             >
               {sidebar ? <PanelLeftClose className="size-4" /> : <Menu className="size-4" />}
             </button>
-            <h2 className="truncate text-sm font-medium">{active?.title ?? "GST RAG Assistant"}</h2>
+            {view === "about" ? (
+              <button
+                onClick={() => setView("chat")}
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ArrowLeft className="size-4" /> Back to chat
+              </button>
+            ) : (
+              <h2 className="truncate text-sm font-medium">{active?.title ?? "GST RAG Assistant"}</h2>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-1.5 rounded-full border bg-card/60 px-2.5 py-1 text-xs backdrop-blur">
@@ -152,6 +228,9 @@ export default function App() {
 
         {/* messages */}
         <div ref={scrollRef} className="flex-1 overflow-y-auto">
+          {view === "about" ? (
+            <About />
+          ) : (
           <div className="mx-auto w-full max-w-3xl px-4 py-6">
             {empty ? (
               <Home onPick={ask} />
@@ -188,24 +267,55 @@ export default function App() {
             )}
             {empty && busy && (
               <div className="mx-auto mt-6 max-w-3xl">
-                <Thinking />
+                {steps.length > 0 ? <ActivityTrail steps={steps} /> : <AnswerSkeleton />}
               </div>
             )}
           </div>
+          )}
         </div>
 
-        {/* composer */}
-        <div className="border-t bg-background/50 backdrop-blur-xl">
-          <div className="mx-auto w-full max-w-3xl px-4 py-4">
-            <Composer onSubmit={ask} onStop={stop} busy={busy} autoFocus />
-            <p className="mt-2 text-center text-[11px] text-muted-foreground">
-              Informational only, not legal advice. Verify against the cited primary source.
-            </p>
+        {/* composer (hidden on the About view) */}
+        {view === "chat" && (
+          <div className="border-t bg-background/50 backdrop-blur-xl">
+            <div className="mx-auto w-full max-w-3xl px-4 py-4">
+              <Composer onSubmit={ask} onStop={stop} busy={busy} autoFocus />
+              <p className="mt-2 text-center text-[11px] text-muted-foreground">
+                Informational only, not legal advice. Verify against the cited primary source.
+                {" · "}
+                <button onClick={() => setView("about")} className="underline hover:text-foreground">
+                  About
+                </button>
+              </p>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       <DocumentViewer request={docReq} onClose={() => setDocReq(null)} />
+
+      <ConfirmDialog
+        open={!!pendingDelete}
+        title={pendingDelete && pendingDelete.ids.length > 1 ? "Delete chats?" : "Delete chat?"}
+        message={
+          pendingDelete
+            ? `"${pendingDelete.label}" will be removed. You can undo this right after.`
+            : ""
+        }
+        confirmLabel="Delete"
+        onConfirm={confirmDelete}
+        onCancel={() => setPendingDelete(null)}
+      />
+
+      {undo && (
+        <UndoToast
+          message={undo.message}
+          onUndo={() => {
+            restore(undo.removed);
+            setUndo(null);
+          }}
+          onDismiss={() => setUndo(null)}
+        />
+      )}
     </div>
   );
 }

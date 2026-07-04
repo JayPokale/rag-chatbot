@@ -1,3 +1,11 @@
+[build-system]
+# Explicit build backend so `pip install -e .` works in CI (and anywhere). Without this
+# table, pip falls back to a legacy setuptools shim; the console-script `pytest` then can't
+# import the repo-root `gst_rag` package (no CWD on sys.path) -> conftest import fails ->
+# pytest usage error, exit code 4. Installing the package (editable) is the real fix.
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "gst-rag"
 version = "0.2.0"

@@ -1,0 +1,37 @@
+GST RAG Chatbot
+Copyright © Jay Pokale. All rights reserved.
+
+Author:  Jay Pokale
+Website: https://jaypokale.me
+
+PROPRIETARY LICENSE
+
+This software and its source code (the "Software") are the intellectual property of
+Jay Pokale (the "Author"). All rights are reserved by the Author except as expressly
+granted in writing.
+
+1. Grant. The Author may grant a licensee the right to use, deploy, and operate the
+   Software under the terms of a separate written agreement. In the absence of such an
+   agreement, no rights to use, copy, modify, distribute, sublicense, or create derivative
+   works are granted.
+
+2. Attribution. The authorship and copyright notices contained in the Software, including
+   the LICENSE and NOTICE files and the in-application "About" information, must be
+   preserved in all copies and substantial portions of the Software. These notices are
+   informational and transparent; they must not be removed to misrepresent authorship.
+
+3. No warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+   PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+   CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THE SOFTWARE. The Software
+   provides informational assistance on GST matters and is not legal or financial advice.
+
+4. Third-party components. The Software depends on third-party open-source components,
+   each under its own license. See the NOTICE file for attributions.
+
+5. Ownership transfer. Copyright and authorship may be reassigned only by the Author (or a
+   duly authorized successor) in writing. The procedure for updating the copyright and
+   authorship information in this repository after a formal transfer is documented in
+   docs/legal-verification.md.
+
+For licensing inquiries, contact the Author via https://jaypokale.me.

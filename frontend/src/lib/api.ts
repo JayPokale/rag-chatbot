@@ -56,9 +56,23 @@ export interface Answer {
   disclaimer: string;
 }
 
+export interface BuildInfo {
+  project: string;
+  version: string;
+  author: string;
+  website: string;
+  copyright: string;
+  license: string;
+  build_date: string;
+  git_commit: string;
+  backend_version: string;
+}
+
 export interface Health {
   status: string;
   indexed_chunks: number;
+  build?: BuildInfo;
+  legal_files_ok?: boolean;
 }
 
 export interface ChatMsg {
