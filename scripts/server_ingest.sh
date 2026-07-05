@@ -172,7 +172,10 @@ echo "==> preflight: real-embedder check (loads bge-m3, ~1-2 min) ..."
 real=$(python -c "from gst_rag.embeddings import get_embedder; print(get_embedder().is_real)" 2>/dev/null | tail -1)
 if [ "$real" != "True" ]; then
   echo "ERROR: embedder is NOT real (hash fallback). Ingest would build a garbage index."
-  echo "       Fix torch/FlagEmbedding in the venv (pip install -r requirements-ml.txt)."
+  echo "       Run the one-time setup (installs torch+FlagEmbedding, pre-downloads bge-m3,"
+  echo "       and shows the REAL error if it still fails):   bash scripts/setup_env.sh"
+  echo "   To see the underlying error right now:"
+  echo "       python -c 'from FlagEmbedding import BGEM3FlagModel; BGEM3FlagModel(\"BAAI/bge-m3\", use_fp16=False)'"
   exit 1
 fi
 echo "==> embedder OK (real bge-m3)"

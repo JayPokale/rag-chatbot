@@ -43,6 +43,29 @@ If GitHub is genuinely your only channel, you can force-add them
 
 ---
 
+## 1b. One-time environment setup (do this once)
+
+```bash
+bash scripts/setup_env.sh        # builds .venv, installs torch+FlagEmbedding, pre-downloads
+                                 # bge-m3, and VERIFIES the embedder is real (fails loudly)
+```
+
+If it fails, it prints the real reason (import conflict vs HuggingFace-unreachable) — fix
+that once and you never touch it again. After it succeeds, running the project is only
+`source .venv/bin/activate` + ingest/serve.
+
+### GPU sharing note (important on this box)
+
+The shared vLLM is launched with `--gpu-memory-utilization 0.92`, so it holds ~88 GB of the
+95 GB H100 (`nvidia-smi --query-compute-apps=...` shows it). That starves the embedding
+models. Two ways to get a fast, real embed:
+
+- **Best:** ask for the vLLM to run at `--gpu-memory-utilization 0.6` (frees ~30 GB) — then
+  the ingest embeds on the H100 at full speed.
+- **If you can't touch the vLLM:** embed on CPU (`INGEST_EMBED_CPU=1`). Fine for the ~3.3k
+  statute chunks (a few minutes on 128 cores); the 417k-chunk **case** index is the slow one
+  on CPU — give it GPU headroom or run it overnight.
+
 ## 2. Configure `.env`
 
 ```bash
