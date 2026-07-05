@@ -400,15 +400,23 @@ def _crag_loop(hits: list, qa, r: Route, route_name: str) -> tuple[list, bool]:
     return hits, corrected
 
 
-def answer_query(query: str, history: list[dict] | None = None) -> Answer:
+def answer_query(query: str, history: list[dict] | None = None,
+                 thinking: bool | None = None) -> Answer:
     """Public entry point. Wraps the implementation so EVERY return path (chitchat, cache,
     rate, computation, abstain, web, general, grounded) lands one rich record in the query
-    log — the log the owner reviews for answer quality."""
+    log — the log the owner reviews for answer quality. `thinking` toggles extended
+    reasoning (Qwen3.x) for this query; None = server default (GST_THINKING)."""
     import time as _t
+    from .llm.client import reset_thinking, set_thinking
+    tok = set_thinking(thinking)
     t0 = _t.perf_counter()
-    ans = _answer_query_impl(query, history)
     try:
-        log_answer(query, ans, latency_ms=(_t.perf_counter() - t0) * 1000)
+        ans = _answer_query_impl(query, history)
+    finally:
+        reset_thinking(tok)
+    try:
+        log_answer(query, ans, latency_ms=(_t.perf_counter() - t0) * 1000,
+                   extra={"thinking": bool(thinking)} if thinking is not None else None)
     except Exception:
         pass
     return ans
@@ -689,7 +697,8 @@ def _answer_query_impl(query: str, history: list[dict] | None = None) -> Answer:
     return ans
 
 
-def answer_query_stream(query: str, history: list[dict] | None = None):
+def answer_query_stream(query: str, history: list[dict] | None = None,
+                        thinking: bool | None = None):
     """Streaming variant of answer_query. Yields event dicts:
 
       {"type": "status", "stage", "label", "count"?}         — per-stage progress, before meta
@@ -706,6 +715,9 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     s = get_settings()
     query_id = str(uuid.uuid4())
     t0 = __import__("time").perf_counter
+
+    from .llm.client import set_thinking
+    set_thinking(thinking)   # extended reasoning for this streamed query (contextvar)
 
     def _status(stage: str, label: str, **extra) -> dict:
         ev: dict = {"type": "status", "stage": stage, "label": label}
@@ -888,7 +900,11 @@ def answer_query_stream(query: str, history: list[dict] | None = None):
     for tok in tokens:
         parts.append(tok)
         yield {"type": "token", "text": tok}
-    text = "".join(parts)
+    # thinking-on streams a <think>…</think> block ahead of the answer; the UI shows the
+    # activity trail (not live tokens), so nothing leaks, but the accumulated FINAL text
+    # must have the reasoning block removed before it becomes the answer.
+    from .llm.client import _strip_think
+    text = _strip_think("".join(parts))
 
     # Parity with the non-stream path: a "sources don't cover this" draft gets ONE
     # widened retry (full named-provision context), then the web tier, then the labelled

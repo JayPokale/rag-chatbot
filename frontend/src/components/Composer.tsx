@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, Square, Brain } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export function Composer({
@@ -7,11 +7,15 @@ export function Composer({
   onStop,
   busy,
   autoFocus,
+  thinking,
+  onToggleThinking,
 }: {
   onSubmit: (value: string) => void;
   onStop?: () => void;
   busy: boolean;
   autoFocus?: boolean;
+  thinking?: boolean;
+  onToggleThinking?: () => void;
 }) {
   const [value, setValue] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -42,6 +46,22 @@ export function Composer({
 
   return (
     <div className="flex items-end gap-2 rounded-2xl border bg-card/70 p-2 backdrop-blur transition-colors focus-within:border-[oklch(0.72_0.18_280/55%)]">
+      {onToggleThinking && (
+        <button
+          type="button"
+          onClick={onToggleThinking}
+          aria-pressed={!!thinking}
+          title={thinking ? "Extended thinking ON — reasons before answering (slower, better on hard questions)" : "Extended thinking OFF — fast answers"}
+          className={cn(
+            "grid size-9 shrink-0 place-items-center rounded-xl border transition-colors",
+            thinking
+              ? "border-brand/50 bg-brand/15 text-brand"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Brain className="size-4" />
+        </button>
+      )}
       <textarea
         ref={ref}
         rows={1}

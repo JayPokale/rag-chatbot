@@ -10,7 +10,9 @@ and tests run offline. Stub answers are clearly marked.
 """
 from __future__ import annotations
 
+import contextvars
 import os
+import re as _re
 import time
 from functools import lru_cache
 from typing import Optional
@@ -21,6 +23,45 @@ from ..config import get_settings
 from ..logging_utils import get_logger
 
 log = get_logger("llm")
+
+# Per-request extended-thinking switch (Qwen3.x reasoning). None = fall back to the
+# GST_THINKING env default. Set by the pipeline for the duration of one query; contextvars
+# keep it isolated across concurrent requests.
+_thinking_var: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+    "gst_thinking", default=None)
+_THINK_BLOCK_RE = _re.compile(r"<think>.*?</think>\s*", _re.S | _re.I)
+_THINK_OPEN_RE = _re.compile(r"<think>.*$", _re.S | _re.I)
+
+
+def set_thinking(value: Optional[bool]):
+    """Enable/disable extended thinking for the current context. Returns a reset token."""
+    return _thinking_var.set(value)
+
+
+def reset_thinking(token) -> None:
+    try:
+        _thinking_var.reset(token)
+    except Exception:
+        pass
+
+
+def thinking_on() -> bool:
+    """Resolved thinking state: per-request override > GST_THINKING env > False."""
+    v = _thinking_var.get()
+    if v is not None:
+        return bool(v)
+    return os.getenv("GST_THINKING", "off").strip().lower() in ("1", "on", "true", "yes")
+
+
+def _strip_think(text: str) -> str:
+    """Drop a Qwen <think>…</think> reasoning block, leaving only the answer. Handles an
+    unclosed block (budget cut mid-think) by dropping from the tag to the end."""
+    if not text or "<think>" not in text.lower():
+        return text
+    cleaned = _THINK_BLOCK_RE.sub("", text)
+    if "<think>" in cleaned.lower():
+        cleaned = _THINK_OPEN_RE.sub("", cleaned)
+    return cleaned.strip()
 
 
 def _is_reasoning_model(model_id: str) -> bool:
@@ -179,14 +220,29 @@ class LLMClient:
 
     @staticmethod
     def _reff(model_id: str) -> Optional[str]:
-        # reasoning_effort to send. For a hybrid thinking model (qwen3.x / deepseek) this
-        # pipeline wants NO chain-of-thought: it's grounded/extractive RAG, and leaving
-        # reasoning on (a) leaks the <think> trace and (b) burns the whole max_tokens
-        # budget on reasoning -> EMPTY answer (Groq: reasoning_format=hidden does NOT stop
-        # it; only reasoning_effort="none" does). Non-reasoning models (llama) get nothing.
+        # reasoning_effort to send for a hybrid thinking model (qwen3.x / deepseek).
+        # Thinking OFF (default): "none" — no chain-of-thought, fast, no <think> leak, full
+        # token budget on the answer. Thinking ON: None (don't suppress) so the model
+        # reasons before answering — better on hard multi-provision / computation questions.
+        # Non-reasoning models (llama) never get this field.
         if _is_reasoning_model(model_id):
-            return "none"
+            return None if thinking_on() else "none"
         return None
+
+    @staticmethod
+    def _apply_thinking(msgs: list, model_id: str) -> list:
+        """Append the portable Qwen directive (/think or /no_think) to the last user
+        message for a reasoning model — this toggles thinking on ANY server (vLLM or
+        Groq), even one that ignores reasoning_effort. No-op for non-reasoning models."""
+        if not _is_reasoning_model(model_id) or not msgs:
+            return msgs
+        directive = "/think" if thinking_on() else "/no_think"
+        out = [dict(m) for m in msgs]
+        for m in reversed(out):
+            if m.get("role") == "user":
+                m["content"] = f"{m.get('content', '')}\n\n{directive}"
+                break
+        return out
 
     def complete(
         self,
@@ -203,13 +259,17 @@ class LLMClient:
             msgs.append({"role": "system", "content": system})
         msgs.append({"role": "user", "content": prompt})
         mid = self._model_id(model)
+        msgs = self._apply_thinking(msgs, mid)   # /think or /no_think for reasoning models
+        # thinking needs headroom: reasoning eats the token budget before the answer starts.
+        if thinking_on() and _is_reasoning_model(mid):
+            max_tokens = max(max_tokens, 2048)
         # Circuit open -> skip the primary entirely and serve from the fallback chain until
         # the cooldown elapses (no fallbacks -> we still try the primary as a last resort).
         cb_open = time.monotonic() < self._cb_open_until
         if not (cb_open and self._fallbacks):
             try:
-                out = self._post(self.base_url, self.api_key, mid,
-                                 msgs, temperature, max_tokens, self._reff(mid), self._verify)
+                out = _strip_think(self._post(self.base_url, self.api_key, mid,
+                                 msgs, temperature, max_tokens, self._reff(mid), self._verify))
                 self._cb_fails = 0  # success resets the breaker
                 return out
             except Exception as e:  # pragma: no cover
@@ -233,8 +293,8 @@ class LLMClient:
                 # tracks PRIMARY health only. Resetting here kept the breaker from ever
                 # opening while the primary was down but the fallback was fine, so every
                 # call kept paying the dead-primary timeout first.
-                return self._post(fb["base_url"], fb["api_key"], fb_model,
-                                  msgs, temperature, max_tokens, self._reff(fb_model), self._verify)
+                return _strip_think(self._post(fb["base_url"], fb["api_key"], fb_model,
+                                  msgs, temperature, max_tokens, self._reff(fb_model), self._verify))
             except Exception as e2:  # pragma: no cover
                 log.error("LLM fallback (%s) failed: %s", fb["base_url"], e2)
         return self._stub(prompt)
@@ -257,6 +317,9 @@ class LLMClient:
             msgs.append({"role": "system", "content": system})
         msgs.append({"role": "user", "content": prompt})
         mid = self._model_id(model)
+        msgs = self._apply_thinking(msgs, mid)
+        if thinking_on() and _is_reasoning_model(mid):
+            max_tokens = max(max_tokens, 2048)
         try:
             yield from self._post_stream(self.base_url, self.api_key, mid,
                                          msgs, temperature, max_tokens, self._reff(mid), self._verify)

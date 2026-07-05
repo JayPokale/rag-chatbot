@@ -228,6 +228,9 @@ class QueryIn(BaseModel):
     # prior turns (oldest first), excluding the current query; used to resolve
     # follow-ups into a standalone question. Empty for the first turn of a chat.
     history: list[Msg] = []
+    # extended thinking (Qwen3.x reasoning) for this query. None = server default
+    # (GST_THINKING); the UI toggle sends true/false explicitly.
+    thinking: bool | None = None
 
 
 class FeedbackIn(BaseModel):
@@ -293,7 +296,7 @@ def query(body: QueryIn) -> Answer:
     import time as _time
     from ..obs import record
     t = _time.perf_counter()
-    ans = answer_query(body.query, [m.model_dump() for m in body.history])
+    ans = answer_query(body.query, [m.model_dump() for m in body.history], thinking=body.thinking)
     record(ans.route, (_time.perf_counter() - t) * 1000, ans.abstained,
            (ans.text or "").lstrip().startswith("[STUB"))
     return ans
@@ -318,7 +321,7 @@ def query_stream(body: QueryIn) -> StreamingResponse:
 
     def _events():
         try:
-            for ev in answer_query_stream(body.query, hist):
+            for ev in answer_query_stream(body.query, hist, thinking=body.thinking):
                 # 2.3: record the SLO on the final event so /metrics sees streaming
                 # traffic (the endpoint real users hit) — not just the /query route.
                 if ev.get("type") == "final":

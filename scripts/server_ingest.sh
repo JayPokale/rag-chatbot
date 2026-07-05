@@ -47,9 +47,21 @@ fi
 # scripts/ on sys.path, not the repo root — make the root importable explicitly.
 export PYTHONPATH="$PWD:${PYTHONPATH:-}"
 
-# model cache + all scratch in RAM (home is full)
-export HF_HOME="${HF_HOME:-/dev/shm/hf_cache}"
-export XDG_CACHE_HOME=/dev/shm/xdg TMPDIR=/dev/shm/tmp
+# Model cache + scratch. On the full-home Slurm box these went to /dev/shm (RAM). On a
+# containerized box /dev/shm is often TINY (e.g. 64 MB) and can't hold the ~9 GB of
+# weights, so detect its free space and fall back to disk ($HOME/.cache) when it's small.
+SHM_FREE_MB=$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2{print $4+0}')
+if [ "${SHM_FREE_MB:-0}" -ge 12000 ]; then
+  export HF_HOME="${HF_HOME:-/dev/shm/hf_cache}"
+  export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/dev/shm/xdg}"
+  export TMPDIR="${TMPDIR:-/dev/shm/tmp}"
+  echo "==> caches in /dev/shm (${SHM_FREE_MB}MB free)"
+else
+  export HF_HOME="${HF_HOME:-$HOME/.cache/huggingface}"
+  export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+  export TMPDIR="${TMPDIR:-$PWD/.tmp_ingest}"
+  echo "==> /dev/shm too small (${SHM_FREE_MB:-0}MB) — caches on disk at $HF_HOME"
+fi
 mkdir -p "$HF_HOME" "$TMPDIR"
 
 # GPU: a prior serve_demo session exports CUDA_VISIBLE_DEVICES="" in this shell (serving
@@ -58,7 +70,7 @@ if [ -z "${CUDA_VISIBLE_DEVICES:-x}" ]; then
   unset CUDA_VISIBLE_DEVICES
 fi
 if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
-  export EMBED_BATCH_SIZE="${EMBED_BATCH_SIZE:-128}"   # A100: big batches, big speed
+  export EMBED_BATCH_SIZE="${EMBED_BATCH_SIZE:-256}"   # A100/H100: big batches, big speed
   echo "==> GPU detected: $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)  (EMBED_BATCH_SIZE=$EMBED_BATCH_SIZE)"
 else
   echo "==> no GPU visible — embedding on CPU (slower but fine)"
@@ -79,10 +91,11 @@ if [ "${CONTEXTUAL:-0}" = "1" ]; then
   # path. Override INGEST_LLM_URL / INGEST_LLM_MODEL, or set INGEST_LLM=cloud to use .env.
   if [ "${INGEST_LLM:-local}" != "cloud" ]; then
     export COEFT_API_KEY="" GROQ_API_KEY="" GROQ_API_KEY_2="" OPENROUTER_API_KEY="" GST_SINGLE_MODEL=""
-    export LLM_BASE_URL="${INGEST_LLM_URL:-http://slurm-comp01:8001/v1}"
-    export LLM_MODEL="${INGEST_LLM_MODEL:-Qwen/Qwen2.5-14B-Instruct-AWQ}"
+    export LLM_BASE_URL="${INGEST_LLM_URL:-http://127.0.0.1:8001/v1}"
+    export LLM_MODEL="${INGEST_LLM_MODEL:-Qwen/Qwen3.6-27B-FP8}"
     export LLM_MODEL_SMALL="$LLM_MODEL"
     export LLM_API_KEY="${INGEST_LLM_KEY:-vllm-local}"   # non-empty so the client is "real"
+    export GST_THINKING="${GST_THINKING:-off}"           # ingest context lines: no CoT (fast)
     echo "==> ingest LLM -> $LLM_BASE_URL ($LLM_MODEL)"
   fi
   # chunks are budgeted to ~512 tokens; the prepended context line (~40 tok) would

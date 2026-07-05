@@ -119,13 +119,14 @@ export async function streamQuery(
   history: ChatMsg[],
   h: StreamHandlers,
   signal?: AbortSignal,
+  thinking?: boolean,
 ): Promise<void> {
   let r: Response;
   try {
     r = await fetch("/query/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, history }),
+      body: JSON.stringify({ query, history, thinking }),
       signal,
     });
   } catch (e) {

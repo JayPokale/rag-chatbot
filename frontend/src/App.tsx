@@ -26,6 +26,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [sidebar, setSidebar] = useState(false);
   const [view, setView] = useState<"chat" | "about">("chat");
+  const [thinking, setThinking] = useState(() => localStorage.getItem("gst-thinking") === "1");
   const [docReq, setDocReq] = useState<DocRequest | null>(null);
   const [steps, setSteps] = useState<StreamStatus[]>([]);
   const [health, setHealth] = useState<{ ok: boolean; chunks: number } | null>(null);
@@ -125,6 +126,7 @@ export default function App() {
             }),
         },
         ctrl.signal,
+        thinking,
       );
     } catch (e) {
       const msg = e instanceof Error ? e.message : "unknown error";
@@ -278,7 +280,19 @@ export default function App() {
         {view === "chat" && (
           <div className="border-t bg-background/50 backdrop-blur-xl">
             <div className="mx-auto w-full max-w-3xl px-4 py-4">
-              <Composer onSubmit={ask} onStop={stop} busy={busy} autoFocus />
+              <Composer
+                onSubmit={ask}
+                onStop={stop}
+                busy={busy}
+                autoFocus
+                thinking={thinking}
+                onToggleThinking={() =>
+                  setThinking((v) => {
+                    localStorage.setItem("gst-thinking", v ? "0" : "1");
+                    return !v;
+                  })
+                }
+              />
               <p className="mt-2 text-center text-[11px] text-muted-foreground">
                 Informational only, not legal advice. Verify against the cited primary source.
                 {" · "}
