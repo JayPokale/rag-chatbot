@@ -32,9 +32,9 @@ export function About() {
 
   return (
     <div className="mx-auto w-full max-w-2xl px-4 py-10">
-      <div className="glass rounded-2xl border p-6 sm:p-8">
+      <div className="bg-card/95 backdrop-blur rounded-2xl border p-6 sm:p-8">
         <div className="flex items-center gap-3">
-          <span className="grid size-11 place-items-center rounded-xl bg-gradient-to-br from-brand to-brand-2 text-white">
+          <span className="grid size-11 place-items-center rounded-xl bg-brand text-brand-fg">
             <Scale className="size-6" />
           </span>
           <div>

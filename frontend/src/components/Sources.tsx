@@ -11,7 +11,7 @@ function SourceRow({ c, onOpenDoc }: { c: Citation; onOpenDoc: (req: DocRequest)
   const meta = [c.doc_type, c.effective_date].filter(Boolean).join(" · ");
 
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-secondary/40 px-3 py-2 text-sm transition-colors hover:border-[oklch(0.72_0.18_280/40%)]">
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-secondary/40 px-3 py-2 text-sm transition-colors hover:border-[var(--color-ring)]">
       <span className="font-mono font-semibold text-brand">{c.marker}</span>
 
       <span className="flex min-w-0 flex-1 basis-40 flex-col">
@@ -24,7 +24,7 @@ function SourceRow({ c, onOpenDoc }: { c: Citation; onOpenDoc: (req: DocRequest)
           <button
             type="button"
             onClick={() => onOpenDoc({ docId: c.doc_id!, focusChunkId: c.chunk_id, label: c.label })}
-            className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-[oklch(0.72_0.18_280/50%)] hover:text-foreground"
+            className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-[var(--color-ring)] hover:text-foreground"
             title="View the cited section"
           >
             <ScrollText className="size-3" /> View section

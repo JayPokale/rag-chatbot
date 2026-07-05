@@ -159,12 +159,12 @@ export function Sidebar({
   return (
     <aside
       className={cn(
-        "h-full w-64 shrink-0 flex-col border-r bg-[oklch(0.1_0.005_280)]",
+        "h-full w-64 shrink-0 flex-col border-r bg-muted/40",
         open ? "flex" : "hidden md:flex",
       )}
     >
       <div className="flex items-center gap-2 border-b px-4 py-3">
-        <span className="grid size-7 place-items-center rounded-lg bg-gradient-to-br from-brand to-brand-2 text-white">
+        <span className="grid size-7 place-items-center rounded-lg bg-brand text-brand-fg">
           <Scale className="size-4" />
         </span>
         <span className="text-sm font-semibold tracking-tight">
@@ -187,7 +187,7 @@ export function Sidebar({
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search chats…"
             aria-label="Search chats"
-            className="h-8 w-full rounded-lg border bg-background pl-8 pr-2 text-xs outline-none transition-colors focus:border-[oklch(0.72_0.18_280/50%)]"
+            className="h-8 w-full rounded-lg border bg-background pl-8 pr-2 text-xs outline-none transition-colors focus:border-[var(--color-ring)]"
           />
         </div>
       </div>

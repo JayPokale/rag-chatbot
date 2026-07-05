@@ -141,7 +141,7 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
                   No exact clause was pinpointed — showing the document's opening section.
                 </p>
               )}
-              <div className="rounded-xl border border-[oklch(0.72_0.18_280/45%)] bg-brand/10 p-4">
+              <div className="rounded-xl border border-[var(--color-ring)] bg-brand/10 p-4">
                 {(state.section.heading || state.section.section_number) && (
                   <div className="mb-2 flex items-center gap-2">
                     {state.section.section_number && (

@@ -638,10 +638,8 @@ def _answer_query_impl(query: str, history: list[dict] | None = None) -> Answer:
         vr = verify(text, ctx)
 
     text, citations = resolve_and_renumber(text, hits)
-    if not vr["ok"]:
-        note = ["\n\n⚠ Verifier could not ground these statements in the cited sources; treat with caution:"]
-        note += [f"  • {claim}" for claim in vr.get("unsupported", [])[:3]]
-        text += "\n".join(note)
+    # verifier outcome is recorded in the audit/query log for review, but NOT appended to
+    # the user-facing answer (owner 2026-07-06: no "⚠ could not ground…" flag in the reply).
 
     # --- POL gate (v2): policy + freshness + citation coverage ---
     from .verify import pol_check
@@ -954,10 +952,8 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
         vr = verify(text, ctx)
 
     text, citations = resolve_and_renumber(text, hits)
-    if not vr["ok"]:
-        note = ["\n\n⚠ Verifier could not ground these statements in the cited sources; treat with caution:"]
-        note += [f"  • {claim}" for claim in vr.get("unsupported", [])[:3]]
-        text += "\n".join(note)
+    # verifier outcome is recorded in the audit/query log for review, but NOT appended to
+    # the user-facing answer (owner 2026-07-06: no "⚠ could not ground…" flag in the reply).
 
     # --- POL gate (1.8 parity): stale / not-yet-effective cited law -> abstain; warn-level
     # appends a caution. Was MISSING from the stream path (frontend never got this check). ---

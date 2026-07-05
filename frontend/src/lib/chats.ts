@@ -204,6 +204,26 @@ export function useChats() {
     );
   }, []);
 
+  // Chat editing: replace the user message at `index` with `text` and DROP every turn
+  // after it (the now-stale answer + any later turns). Returns the history (turns BEFORE
+  // the edited message) so the caller can regenerate with clean, un-poisoned context.
+  const editTurn = useCallback(
+    (id: string, index: number, text: string): ChatMsg[] => {
+      let history: ChatMsg[] = [];
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== id) return c;
+          const before = c.turns.slice(0, index);           // untouched earlier context
+          history = toHistory(before);
+          const edited: Turn = { kind: "user", text };
+          return { ...c, turns: [...before, edited] };       // everything after is invalidated
+        }),
+      );
+      return history;
+    },
+    [],
+  );
+
   return { chats, active, activeId, create, select, remove, removeMany, restore,
-           rename, addTurn, updateLast, removeLast };
+           rename, addTurn, updateLast, removeLast, editTurn };
 }

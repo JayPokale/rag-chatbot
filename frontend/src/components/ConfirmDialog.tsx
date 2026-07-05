@@ -49,7 +49,7 @@ export function ConfirmDialog({
         aria-modal="true"
         aria-labelledby="confirm-title"
         aria-describedby="confirm-desc"
-        className="animate-fade-up glass w-full max-w-sm rounded-2xl border p-5 shadow-2xl"
+        className="animate-fade-up bg-card/95 backdrop-blur w-full max-w-sm rounded-2xl border p-5 shadow-2xl"
       >
         <div className="flex items-start gap-3">
           {destructive && (

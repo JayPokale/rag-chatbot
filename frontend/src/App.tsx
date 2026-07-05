@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Menu, PanelLeftClose, CircleDot, CircleOff, Plus, ArrowLeft } from "lucide-react";
-import { streamQuery, healthApi, type StreamStatus } from "@/lib/api";
+import { streamQuery, healthApi, type StreamStatus, type ChatMsg } from "@/lib/api";
 import { useChats, toHistory, type Chat } from "@/lib/chats";
 import { Sidebar } from "@/components/Sidebar";
 import { Home } from "@/components/Home";
 import { AnswerCard } from "@/components/AnswerCard";
+import { UserMessage } from "@/components/UserMessage";
 import { Composer } from "@/components/Composer";
 import { Thinking } from "@/components/Thinking";
 import { ActivityTrail } from "@/components/ActivityTrail";
@@ -13,6 +14,7 @@ import { About } from "@/components/About";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { UndoToast } from "@/components/UndoToast";
 import { AnswerSkeleton } from "@/components/Skeleton";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { logAttribution } from "@/lib/appMeta";
 
 type PendingDelete = { ids: string[]; label: string };
@@ -21,7 +23,7 @@ type Removed = { chat: Chat; index: number }[];
 export default function App() {
   const {
     chats, active, activeId, create, select, remove, removeMany, restore,
-    rename, addTurn, updateLast, removeLast,
+    rename, addTurn, updateLast, removeLast, editTurn,
   } = useChats();
   const [busy, setBusy] = useState(false);
   const [sidebar, setSidebar] = useState(false);
@@ -94,22 +96,16 @@ export default function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, [create, pendingDelete, view]);
 
-  async function ask(query: string) {
-    const q = query.trim();
-    if (!q || busy || !active) return;
-    const id = active.id;
-    // snapshot prior turns BEFORE appending this exchange — that's the context
-    const history = toHistory(active.turns);
-    addTurn(id, { kind: "user", text: q });
-    addTurn(id, { kind: "draft", text: "" }); // placeholder: shows the activity trail
+  // Stream one query for chat `id` with the given prior `history`, appending a draft
+  // placeholder that becomes the final answer. Shared by ask() and editMessage().
+  async function runQuery(id: string, q: string, history: ChatMsg[]) {
+    addTurn(id, { kind: "draft", text: "" });
     setBusy(true);
     setSteps([]);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     inflightId.current = id;
     try {
-      // We DON'T render partial tokens — the whole answer appears at once on `final`,
-      // or nothing. Until then the animated activity trail is the only thing shown.
       await streamQuery(
         q,
         history,
@@ -119,8 +115,7 @@ export default function App() {
           onStatus: (s) =>
             setSteps((prev) => {
               const next = [...prev];
-              if (next.length && next[next.length - 1].stage === s.stage)
-                next[next.length - 1] = s;
+              if (next.length && next[next.length - 1].stage === s.stage) next[next.length - 1] = s;
               else next.push(s);
               return next;
             }),
@@ -130,11 +125,31 @@ export default function App() {
       );
     } catch (e) {
       const msg = e instanceof Error ? e.message : "unknown error";
-      updateLast(id, { kind: "error", text: `Request failed: ${msg}. Is the backend running on :8000?` });
+      updateLast(id, { kind: "error", text: `Request failed: ${msg}. Is the backend running?` });
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
       setBusy(false);
     }
+  }
+
+  async function ask(query: string) {
+    const q = query.trim();
+    if (!q || busy || !active) return;
+    const id = active.id;
+    const history = toHistory(active.turns);   // context = prior turns
+    addTurn(id, { kind: "user", text: q });
+    await runQuery(id, q, history);
+  }
+
+  // Edit a user message at `index`: truncate everything after it, then regenerate using
+  // ONLY the context before the edit (prevents stale/poisoned context influencing the reply).
+  async function editMessage(index: number, newText: string) {
+    if (busy || !active) return;
+    const q = newText.trim();
+    if (!q) return;
+    const id = active.id;
+    const history = editTurn(id, index, q);    // drops later turns, returns clean prior context
+    await runQuery(id, q, history);
   }
 
   function stop() {
@@ -180,18 +195,15 @@ export default function App() {
 
       {/* main column */}
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <div className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[60vh] bg-grid" />
-        <div className="pointer-events-none absolute left-1/2 top-0 -z-10 size-[500px] -translate-x-1/2 animate-aurora rounded-full bg-brand/10 blur-[120px]" />
-
         {/* header */}
-        <header className="flex items-center justify-between gap-3 border-b bg-background/50 px-4 py-3 backdrop-blur-xl">
+        <header className="flex items-center justify-between gap-3 border-b bg-background/80 px-4 py-2.5 backdrop-blur-xl">
           <div className="flex items-center gap-2">
             <button
               onClick={() => setSidebar((v) => !v)}
-              className="grid size-8 place-items-center rounded-lg border text-muted-foreground transition-colors hover:text-foreground md:hidden"
+              className="grid size-9 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
               aria-label="Toggle sidebar"
             >
-              {sidebar ? <PanelLeftClose className="size-4" /> : <Menu className="size-4" />}
+              {sidebar ? <PanelLeftClose className="size-[18px]" /> : <Menu className="size-[18px]" />}
             </button>
             {view === "about" ? (
               <button
@@ -201,29 +213,30 @@ export default function App() {
                 <ArrowLeft className="size-4" /> Back to chat
               </button>
             ) : (
-              <h2 className="truncate text-sm font-medium">{active?.title ?? "GST RAG Assistant"}</h2>
+              <h2 className="truncate text-sm font-medium">{active?.title ?? "GST Assistant"}</h2>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 rounded-full border bg-card/60 px-2.5 py-1 text-xs backdrop-blur">
+          <div className="flex items-center gap-1.5">
+            <div className="hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs sm:flex">
               {health?.ok ? (
                 <>
-                  <CircleDot className="size-3 text-green-400" />
-                  <span className="text-muted-foreground">{health.chunks} chunks</span>
+                  <CircleDot className="size-3 text-[var(--color-success)]" />
+                  <span className="text-muted-foreground">{health.chunks.toLocaleString()} chunks</span>
                 </>
               ) : (
                 <>
-                  <CircleOff className="size-3 text-red-400" />
+                  <CircleOff className="size-3 text-destructive" />
                   <span className="text-muted-foreground">{health ? "offline" : "…"}</span>
                 </>
               )}
             </div>
+            <ThemeToggle />
             <button
               onClick={create}
-              className="grid size-8 place-items-center rounded-lg border text-muted-foreground transition-colors hover:text-foreground md:hidden"
+              className="grid size-9 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
               aria-label="New chat"
             >
-              <Plus className="size-4" />
+              <Plus className="size-[18px]" />
             </button>
           </div>
         </header>
@@ -241,11 +254,12 @@ export default function App() {
                 {active!.turns.map((t, i) => {
                   if (t.kind === "user") {
                     return (
-                      <div key={i} className="flex justify-end">
-                        <div className="animate-fade-up max-w-[85%] rounded-2xl rounded-br-sm bg-secondary px-4 py-2.5 text-sm text-secondary-foreground">
-                          {t.text}
-                        </div>
-                      </div>
+                      <UserMessage
+                        key={i}
+                        text={t.text}
+                        disabled={busy}
+                        onEdit={(newText) => editMessage(i, newText)}
+                      />
                     );
                   }
                   if (t.kind === "bot") return <AnswerCard key={i} answer={t.answer} onOpenDoc={setDocReq} />;

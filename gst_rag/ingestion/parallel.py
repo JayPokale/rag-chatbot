@@ -30,8 +30,8 @@ log = get_logger("parallel_ingest")
 def _parse_and_chunk_one(path: Path) -> Optional[dict]:
     """Parse one document, extract metadata, chunk it. Returns serializable dict.
 
-    Runs in a worker — must not touch the GPU, vectorstore, or graph (those are
-    not fork-safe / not shareable across processes).
+    Runs in a worker — must NOT touch the GPU, embedder, vectorstore, or graph.
+    Those are not fork-safe / not shareable across threads without locks.
     """
     try:
         from gst_rag.ingestion.parser import parse
@@ -61,28 +61,16 @@ def _parse_and_chunk_one(path: Path) -> Optional[dict]:
         if not chunks:
             return None
 
-        # Dedup
-        try:
-            from gst_rag.config import get_settings
-            if get_settings().p("dedup", "enabled", default=True):
-                from gst_rag.ingestion.dedup import get_deduper
-                chunks = get_deduper().filter_new(chunks)
-                if not chunks:
-                    return None
-        except Exception:
-            pass
-
-        # Contextual retrieval (uses LLM, thread-safe, no GPU contention)
-        try:
-            from gst_rag.chunking.contextual import contextualize
-            contextualize(chunks, text)
-        except Exception as e:
-            log.debug("contextual skipped for %s: %s", path.name, e)
+        # NOTE: dedup and contextualize are intentionally NOT done here.
+        # - Dedup may load the embedder (semantic dedup) → 16 GPU/CPU model copies
+        # - Contextualize needs the LLM and is better batched
+        # Both are done in the main thread after accumulating all chunks.
 
         return {
             "path": str(path),
             "chunks": chunks,
             "meta": meta,
+            "doc_head": text,  # needed for contextualize later
         }
     except Exception as e:
         log.warning("parse/chunk failed for %s: %s", path.name, e)
@@ -177,6 +165,34 @@ def ingest_parallel(
     parse_failed = [(p, r) for p, r in results if r is None]
     log.info("Stage 1 done: %d parsed, %d failed (%.1fs)",
              len(parsed), len(parse_failed), t1 - t0)
+
+    # ── Stage 1.5: dedup + contextualize (single-threaded, no model race) ──
+    log.info("Stage 1.5: dedup + contextualize (single-threaded)...")
+    t1b = time.time()
+    total_before_dedup = 0
+    total_after_dedup = 0
+    for _, result in parsed:
+        total_before_dedup += len(result["chunks"])
+        # Dedup in main thread (safe — no concurrent model loading)
+        try:
+            from gst_rag.config import get_settings
+            if get_settings().p("dedup", "enabled", default=True):
+                from gst_rag.ingestion.dedup import get_deduper
+                result["chunks"] = get_deduper().filter_new(result["chunks"])
+        except Exception:
+            pass
+        # Contextual retrieval (single-threaded LLM calls)
+        try:
+            from gst_rag.chunking.contextual import contextualize
+            contextualize(result["chunks"], result.get("doc_head", ""))
+        except Exception:
+            pass
+        total_after_dedup += len(result["chunks"])
+
+    # Remove docs with no chunks after dedup
+    parsed = [(p, r) for p, r in parsed if r["chunks"]]
+    log.info("Stage 1.5 done: %d→%d chunks after dedup (%.1fs)",
+             total_before_dedup, total_after_dedup, time.time() - t1b)
 
     # ── Stage 2: GPU-batched embedding ──
     # Accumulate ALL chunks across ALL documents, embed in big batches
