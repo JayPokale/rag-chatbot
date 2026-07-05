@@ -16,13 +16,17 @@
 #                                                     #   (best embeddings; needs live LLM key)
 #   FRESH=1 FRESH_CASES=0 bash scripts/ingest_all.sh  # rebuild statute only; resume cases
 #
+# PARALLEL ingestion (ON by default, disable with PARALLEL=0):
+#   Uses two-stage pipeline: CPU-parallel parse/chunk → GPU-batched embed.
+#   On H100: statute ~3-5 min instead of ~15-25 min. Set PARALLEL=0 to use serial mode.
+#
 # CONTEXTUAL applies to the STATUTE ingest only: the 17k case files are headnote-only
 # chunks that already open with case name + holding (self-describing), and annotating
 # them would cost ~35k extra LLM calls for little recall gain.
 #
 # The cases pass is RESUMABLE (manifest in data_cases/): if the Slurm job dies, re-run
 # this script — the statute pass is incremental/no-op and cases continue where they stopped.
-# Time on the A100: statute ~15-25 min (+15-40 with CONTEXTUAL=1); cases ~30-45 min.
+# Time on H100 (parallel): statute ~3-5 min (+15-40 with CONTEXTUAL=1); cases ~15-25 min.
 set -uo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

@@ -130,6 +130,12 @@ def main() -> None:
                     help="ignore the manifest and re-ingest everything")
     ap.add_argument("--retry-failed", action="store_true",
                     help="also retry paths recorded as failed in the manifest")
+    ap.add_argument("--parallel", action="store_true",
+                    help="two-stage parallel ingest: CPU-parallel parse/chunk "
+                         "then GPU-batched embed (much faster on H100/A100)")
+    ap.add_argument("--parse-workers", type=int, default=None,
+                    help="CPU workers for parse/chunk in --parallel mode "
+                         "(default: min(cpu_count, 16))")
     args = ap.parse_args()
 
     target = Path(args.path) if args.path else None
@@ -140,12 +146,22 @@ def main() -> None:
     else:
         paths = list(walk_local(target))
 
-    summary = ingest_corpus(
-        paths,
-        ingest_fn=ingest_path,
-        resume=resume,
-        retry_failed=args.retry_failed,
-    )
+    if args.parallel or os.getenv("PARALLEL_INGEST", "").lower() in ("1", "true"):
+        from gst_rag.ingestion.parallel import ingest_parallel
+        log.info("[parallel mode] CPU parse → GPU batch embed")
+        summary = ingest_parallel(
+            paths,
+            resume=resume,
+            retry_failed=args.retry_failed,
+            parse_workers=args.parse_workers,
+        )
+    else:
+        summary = ingest_corpus(
+            paths,
+            ingest_fn=ingest_path,
+            resume=resume,
+            retry_failed=args.retry_failed,
+        )
 
     log.info("[ingest] ok=%d failed=%d skipped=%d chunks=%d",
              summary["ok"], summary["failed"], summary["skipped"], summary["chunks"])

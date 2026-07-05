@@ -178,10 +178,15 @@ fi
 echo "==> embedder OK (real bge-m3)"
 
 echo "==> ingesting data/raw into $QDRANT_PATH ..."
+PARALLEL_FLAG=""
+if [ "${PARALLEL:-1}" = "1" ]; then
+  PARALLEL_FLAG="--parallel"
+  echo "==> PARALLEL mode: CPU-parallel parse → GPU-batched embed"
+fi
 if [ "${FRESH:-0}" = "1" ]; then
-  python scripts/ingest.py --no-resume || { echo "INGEST FAILED"; exit 1; }
+  python scripts/ingest.py --no-resume $PARALLEL_FLAG || { echo "INGEST FAILED"; exit 1; }
 else
-  python scripts/ingest.py || { echo "INGEST FAILED"; exit 1; }
+  python scripts/ingest.py $PARALLEL_FLAG || { echo "INGEST FAILED"; exit 1; }
 fi
 
 echo "==> coverage check"

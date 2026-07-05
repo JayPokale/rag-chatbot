@@ -68,8 +68,8 @@ fi
 echo "CUDA_VISIBLE_DEVICES='${CUDA_VISIBLE_DEVICES:-<unset>}'  (embedder device; CPU recommended here)"
 
 # --- 4. ingest (RESUME from manifest; skips cases already in the disk index) ---
-echo "ingesting headnote-only cases -> $BUILD  (resumable)"
-time python scripts/ingest.py "$CASES_MD"
+echo "ingesting headnote-only cases -> $BUILD  (resumable, parallel)"
+time python scripts/ingest.py --parallel "$CASES_MD"
 
 # --- 5. report chunk count ---
 echo "=== cases index ==="
