@@ -45,6 +45,9 @@ qdrant_data_cases/
 qdrant_data_cases_build/
 data_cases/
 
+# data release archive (uploaded to GitHub Releases, not the repo)
+data.tar.gz
+
 # scratch / ppt build artifacts
 tmp/
 .tokensave/
