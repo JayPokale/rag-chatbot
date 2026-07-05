@@ -350,6 +350,11 @@ class LLMClient:
         # directive already appended to the prompt.
         if reasoning_effort and "groq" in base_url:
             body["reasoning_effort"] = reasoning_effort
+        # vLLM (Qwen3.x) reasoning switch: the /no_think prompt directive isn't honoured by
+        # every build, so pass the native chat_template_kwargs.enable_thinking too. OFF ->
+        # the model writes .content directly instead of burning the budget on .reasoning.
+        if _is_reasoning_model(model) and "groq" not in base_url:
+            body["chat_template_kwargs"] = {"enable_thinking": thinking_on()}
         with httpx.stream(
             "POST",
             f"{base_url}/chat/completions",
@@ -377,7 +382,9 @@ class LLMClient:
         # Standard OpenAI puts the text in message.content; the COEFT API uses a
         # NON-standard message.textContent (and leaves .content null). Accept either.
         msg = resp_json["choices"][0]["message"]
-        return msg.get("content") or msg.get("textContent") or ""
+        # Some reasoning vLLM builds (Qwen3.x) leave .content null and put the text in
+        # .reasoning — accept it as a last resort so the answer isn't lost.
+        return msg.get("content") or msg.get("textContent") or msg.get("reasoning") or ""
 
     @staticmethod
     def _post(base_url: str, api_key: str, model: str, msgs: list,
@@ -404,6 +411,11 @@ class LLMClient:
         # directive already appended to the prompt.
         if reasoning_effort and "groq" in base_url:
             body["reasoning_effort"] = reasoning_effort
+        # vLLM (Qwen3.x) reasoning switch: the /no_think prompt directive isn't honoured by
+        # every build, so pass the native chat_template_kwargs.enable_thinking too. OFF ->
+        # the model writes .content directly instead of burning the budget on .reasoning.
+        if _is_reasoning_model(model) and "groq" not in base_url:
+            body["chat_template_kwargs"] = {"enable_thinking": thinking_on()}
         for attempt in range(retries + 1):
             r = httpx.post(
                 f"{base_url}/chat/completions",
