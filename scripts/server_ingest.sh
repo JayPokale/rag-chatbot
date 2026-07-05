@@ -74,8 +74,16 @@ else
 fi
 mkdir -p "$HF_HOME" "$TMPDIR"
 
+# INGEST_EMBED_CPU=1: keep the embedding models OFF the GPU (CPU-only). Use this when a
+# shared vLLM already owns most of the H100 — the ingest won't contend for VRAM and crash
+# it. Slower but safe on a 128-core / 708 GB box.
+if [ "${INGEST_EMBED_CPU:-0}" = "1" ]; then
+  export CUDA_VISIBLE_DEVICES=""
+  export RERANK_DEVICE=cpu EMBED_BATCH_SIZE="${EMBED_BATCH_SIZE:-64}"
+  echo "==> INGEST_EMBED_CPU=1 — embedding on CPU (H100 left to the vLLM)"
+else
 # GPU: a prior serve_demo session exports CUDA_VISIBLE_DEVICES="" in this shell (serving
-# runs CPU) — that would silently force the A100 ingest onto CPU. Re-enable the GPU here.
+# runs CPU) — that would silently force the ingest onto CPU. Re-enable the GPU here.
 if [ -z "${CUDA_VISIBLE_DEVICES:-x}" ]; then
   unset CUDA_VISIBLE_DEVICES
 fi
@@ -84,6 +92,7 @@ if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
   echo "==> GPU detected: $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)  (EMBED_BATCH_SIZE=$EMBED_BATCH_SIZE)"
 else
   echo "==> no GPU visible — embedding on CPU (slower but fine)"
+fi
 fi
 
 # --- CONTEXTUAL=1: LLM-written context line per chunk BEFORE embedding (Anthropic
