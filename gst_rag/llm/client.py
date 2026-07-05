@@ -345,7 +345,10 @@ class LLMClient:
         }
         # reasoning_effort="none" -> qwen3.x/deepseek skip the <think> phase entirely, so
         # no reasoning tokens stream to the UI and the budget goes to the answer.
-        if reasoning_effort:
+        # reasoning_effort is a Groq extension; a stock vLLM/OpenAI endpoint 400s on it.
+        # Only send it to Groq — vLLM gets thinking control via the /think|/no_think
+        # directive already appended to the prompt.
+        if reasoning_effort and "groq" in base_url:
             body["reasoning_effort"] = reasoning_effort
         with httpx.stream(
             "POST",
@@ -396,7 +399,10 @@ class LLMClient:
         # <think> phase OFF entirely (Groq) — without it they spend the whole token budget
         # reasoning and return an EMPTY answer. Only sent when set, so non-reasoning models
         # (llama-3.3) aren't handed an unsupported field.
-        if reasoning_effort:
+        # reasoning_effort is a Groq extension; a stock vLLM/OpenAI endpoint 400s on it.
+        # Only send it to Groq — vLLM gets thinking control via the /think|/no_think
+        # directive already appended to the prompt.
+        if reasoning_effort and "groq" in base_url:
             body["reasoning_effort"] = reasoning_effort
         for attempt in range(retries + 1):
             r = httpx.post(
