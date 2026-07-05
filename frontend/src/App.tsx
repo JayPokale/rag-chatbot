@@ -1,24 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Menu, PanelLeftClose, CircleDot, CircleOff, Plus, ArrowLeft } from "lucide-react";
+import { PanelLeft, CircleDot, CircleOff, Plus, ArrowLeft, ArrowDown, WifiOff, RefreshCw } from "lucide-react";
 import { streamQuery, healthApi, type StreamStatus, type ChatMsg } from "@/lib/api";
 import { useChats, toHistory, type Chat } from "@/lib/chats";
+import { cn } from "@/lib/utils";
 import { Sidebar } from "@/components/Sidebar";
 import { Home } from "@/components/Home";
 import { AnswerCard } from "@/components/AnswerCard";
 import { UserMessage } from "@/components/UserMessage";
 import { Composer } from "@/components/Composer";
-import { Thinking } from "@/components/Thinking";
-import { ActivityTrail } from "@/components/ActivityTrail";
+import { StreamingAnswer } from "@/components/StreamingAnswer";
 import { DocumentViewer, type DocRequest } from "@/components/DocumentViewer";
 import { About } from "@/components/About";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { UndoToast } from "@/components/UndoToast";
-import { AnswerSkeleton } from "@/components/Skeleton";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { logAttribution } from "@/lib/appMeta";
 
 type PendingDelete = { ids: string[]; label: string };
 type Removed = { chat: Chat; index: number }[];
+
+const COLLAPSE_KEY = "gst-sidebar-collapsed";
 
 export default function App() {
   const {
@@ -26,15 +27,19 @@ export default function App() {
     rename, addTurn, updateLast, removeLast, editTurn,
   } = useChats();
   const [busy, setBusy] = useState(false);
-  const [sidebar, setSidebar] = useState(false);
+  const [mobileSidebar, setMobileSidebar] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === "1");
   const [view, setView] = useState<"chat" | "about">("chat");
   const [thinking, setThinking] = useState(() => localStorage.getItem("gst-thinking") === "1");
   const [docReq, setDocReq] = useState<DocRequest | null>(null);
   const [steps, setSteps] = useState<StreamStatus[]>([]);
   const [health, setHealth] = useState<{ ok: boolean; chunks: number } | null>(null);
+  const [online, setOnline] = useState(() => navigator.onLine);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [undo, setUndo] = useState<{ message: string; removed: Removed } | null>(null);
+  const [stick, setStick] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
   const inflightId = useRef<string>("");
 
@@ -43,6 +48,29 @@ export default function App() {
     healthApi()
       .then((h) => setHealth({ ok: true, chunks: h.indexed_chunks }))
       .catch(() => setHealth({ ok: false, chunks: 0 }));
+  }, []);
+
+  // browser connectivity — pauses the composer and shows a banner while offline
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, []);
+
+  const toggleSidebar = useCallback(() => {
+    if (window.matchMedia("(min-width: 768px)").matches) {
+      setCollapsed((v) => {
+        localStorage.setItem(COLLAPSE_KEY, v ? "0" : "1");
+        return !v;
+      });
+    } else {
+      setMobileSidebar((v) => !v);
+    }
   }, []);
 
   // confirm-then-delete, with Undo. requestDelete opens the dialog; confirmDelete runs it.
@@ -67,9 +95,34 @@ export default function App() {
     setPendingDelete(null);
   }, [pendingDelete, remove, removeMany]);
 
+  // Auto-scroll that respects the reader: stick to the bottom only while the user
+  // is already there; scrolling up during a stream stays put (jump button appears).
+  const onScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+    stickRef.current = nearBottom;
+    setStick(nearBottom);
+  }, []);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const el = scrollRef.current;
+    el?.scrollTo({ top: el.scrollHeight, behavior });
+    stickRef.current = true;
+    setStick(true);
+  }, []);
+
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [active?.turns.length, busy]);
+    if (stickRef.current) {
+      // instant while streaming (smooth queuing lags behind fast tokens)
+      scrollToBottom(busy ? "auto" : "smooth");
+    }
+  }, [active?.turns, busy, scrollToBottom]);
+
+  // switching chats always lands at the latest message
+  useEffect(() => {
+    scrollToBottom("auto");
+  }, [activeId, view, scrollToBottom]);
 
   // Keyboard shortcuts: Ctrl/Cmd+B new chat, Ctrl/Cmd+/ focus composer, Esc closes
   // dialogs / the About view. Ignored while typing in an input (except Escape).
@@ -97,7 +150,8 @@ export default function App() {
   }, [create, pendingDelete, view]);
 
   // Stream one query for chat `id` with the given prior `history`, appending a draft
-  // placeholder that becomes the final answer. Shared by ask() and editMessage().
+  // that fills with tokens as they arrive and becomes the final answer. Shared by
+  // ask(), editMessage() and regenerate().
   async function runQuery(id: string, q: string, history: ChatMsg[]) {
     addTurn(id, { kind: "draft", text: "" });
     setBusy(true);
@@ -105,13 +159,36 @@ export default function App() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     inflightId.current = id;
+
+    // token flushes are coalesced per animation frame — one render per frame, not per SSE chunk
+    let draft = "";
+    let raf = 0;
+    const flush = () => {
+      raf = 0;
+      updateLast(id, { kind: "draft", text: draft });
+    };
+    const settle = () => {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+    };
+
     try {
       await streamQuery(
         q,
         history,
         {
-          onFinal: (answer) => updateLast(id, { kind: "bot", answer }),
-          onError: (msg) => updateLast(id, { kind: "error", text: `Stream error: ${msg}` }),
+          onToken: (t) => {
+            draft += t;
+            if (!raf) raf = requestAnimationFrame(flush);
+          },
+          onFinal: (answer) => {
+            settle();
+            updateLast(id, { kind: "bot", answer, at: Date.now() });
+          },
+          onError: (msg) => {
+            settle();
+            updateLast(id, { kind: "error", text: `Stream error: ${msg}` });
+          },
           onStatus: (s) =>
             setSteps((prev) => {
               const next = [...prev];
@@ -124,9 +201,11 @@ export default function App() {
         thinking,
       );
     } catch (e) {
+      settle();
       const msg = e instanceof Error ? e.message : "unknown error";
       updateLast(id, { kind: "error", text: `Request failed: ${msg}. Is the backend running?` });
     } finally {
+      settle();
       if (abortRef.current === ctrl) abortRef.current = null;
       setBusy(false);
     }
@@ -152,6 +231,21 @@ export default function App() {
     await runQuery(id, q, history);
   }
 
+  // Regenerate the last answer (or retry the last error): drop it, keep the user
+  // message, and re-run with the context that preceded that message.
+  async function regenerate() {
+    if (busy || !active) return;
+    const turns = active.turns;
+    const last = turns[turns.length - 1];
+    const user = turns[turns.length - 2];
+    if (!last || (last.kind !== "bot" && last.kind !== "error")) return;
+    if (!user || user.kind !== "user") return;
+    const id = active.id;
+    const history = toHistory(turns.slice(0, turns.length - 2));
+    removeLast(id);
+    await runQuery(id, user.text, history);
+  }
+
   function stop() {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -162,33 +256,41 @@ export default function App() {
   }
 
   const empty = !active || active.turns.length === 0;
+  const lastIdx = (active?.turns.length ?? 0) - 1;
 
   return (
     <div className="flex h-screen overflow-hidden">
       {/* mobile sidebar overlay */}
-      {sidebar && (
-        <div className="fixed inset-0 z-40 bg-black/50 md:hidden" onClick={() => setSidebar(false)} />
+      {mobileSidebar && (
+        <div className="fixed inset-0 z-40 bg-black/50 md:hidden" onClick={() => setMobileSidebar(false)} />
       )}
-      <div className="z-50 max-md:fixed max-md:inset-y-0 max-md:left-0">
+      <div
+        className={cn(
+          "z-50 max-md:fixed max-md:inset-y-0 max-md:left-0",
+          "md:overflow-hidden md:transition-[width] md:duration-200 md:ease-out",
+          collapsed ? "md:w-0" : "md:w-64",
+        )}
+      >
         <Sidebar
           chats={chats}
           activeId={activeId}
-          open={sidebar}
+          open={mobileSidebar}
           onNew={() => {
             create();
-            setSidebar(false);
+            setView("chat");
+            setMobileSidebar(false);
           }}
           onSelect={(id) => {
             select(id);
             setView("chat");
-            setSidebar(false);
+            setMobileSidebar(false);
           }}
           onRename={rename}
           onDelete={(id) => requestDelete([id])}
           onDeleteMany={requestDelete}
           onAbout={() => {
             setView("about");
-            setSidebar(false);
+            setMobileSidebar(false);
           }}
         />
       </div>
@@ -199,11 +301,12 @@ export default function App() {
         <header className="flex items-center justify-between gap-3 border-b bg-background/80 px-4 py-2.5 backdrop-blur-xl">
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setSidebar((v) => !v)}
-              className="grid size-9 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
+              onClick={toggleSidebar}
+              className="grid size-9 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:scale-95"
               aria-label="Toggle sidebar"
+              aria-expanded={!collapsed || mobileSidebar}
             >
-              {sidebar ? <PanelLeftClose className="size-[18px]" /> : <Menu className="size-[18px]" />}
+              <PanelLeft className="size-[18px]" />
             </button>
             {view === "about" ? (
               <button
@@ -233,7 +336,7 @@ export default function App() {
             <ThemeToggle />
             <button
               onClick={create}
-              className="grid size-9 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
+              className="grid size-9 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:scale-95 md:hidden"
               aria-label="New chat"
             >
               <Plus className="size-[18px]" />
@@ -241,8 +344,17 @@ export default function App() {
           </div>
         </header>
 
+        {!online && (
+          <div
+            role="status"
+            className="flex items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-700 dark:text-amber-300"
+          >
+            <WifiOff className="size-3.5" /> You're offline — sending is paused until the connection returns.
+          </div>
+        )}
+
         {/* messages */}
-        <div ref={scrollRef} className="flex-1 overflow-y-auto">
+        <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto">
           {view === "about" ? (
             <About />
           ) : (
@@ -252,43 +364,67 @@ export default function App() {
             ) : (
               <div className="flex flex-col gap-4">
                 {active!.turns.map((t, i) => {
+                  const isLast = i === lastIdx;
                   if (t.kind === "user") {
                     return (
-                      <UserMessage
-                        key={i}
-                        text={t.text}
-                        disabled={busy}
-                        onEdit={(newText) => editMessage(i, newText)}
-                      />
+                      <div key={i} className="cv-auto">
+                        <UserMessage
+                          text={t.text}
+                          at={t.at}
+                          disabled={busy}
+                          onEdit={(newText) => editMessage(i, newText)}
+                        />
+                      </div>
                     );
                   }
-                  if (t.kind === "bot") return <AnswerCard key={i} answer={t.answer} onOpenDoc={setDocReq} />;
+                  if (t.kind === "bot") {
+                    return (
+                      <div key={i} className="cv-auto">
+                        <AnswerCard
+                          answer={t.answer}
+                          at={t.at}
+                          onOpenDoc={setDocReq}
+                          onRegenerate={isLast && !busy ? regenerate : undefined}
+                        />
+                      </div>
+                    );
+                  }
                   if (t.kind === "draft") {
-                    // Never show partial text — the animated trail runs until the whole
-                    // answer is ready (then this turn becomes a `bot` and the trail vanishes).
-                    return steps.length > 0
-                      ? <ActivityTrail key={i} steps={steps} />
-                      : <Thinking key={i} />; // fallback: no status events yet (old server)
+                    return <StreamingAnswer key={i} text={t.text} steps={steps} />;
                   }
                   return (
                     <div
                       key={i}
-                      className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
+                      className="animate-fade-up flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
                     >
-                      {t.text}
+                      <span>{t.text}</span>
+                      {isLast && !busy && (
+                        <button
+                          onClick={regenerate}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 px-2.5 py-1 text-xs font-medium transition-colors hover:bg-destructive/15 active:scale-95"
+                        >
+                          <RefreshCw className="size-3" /> Try again
+                        </button>
+                      )}
                     </div>
                   );
                 })}
               </div>
             )}
-            {empty && busy && (
-              <div className="mx-auto mt-6 max-w-3xl">
-                {steps.length > 0 ? <ActivityTrail steps={steps} /> : <AnswerSkeleton />}
-              </div>
-            )}
           </div>
           )}
         </div>
+
+        {/* jump to latest — appears when the reader scrolled up */}
+        {view === "chat" && !empty && !stick && (
+          <button
+            onClick={() => scrollToBottom("smooth")}
+            aria-label="Scroll to latest message"
+            className="animate-fade-in absolute bottom-32 left-1/2 z-10 grid size-9 -translate-x-1/2 place-items-center rounded-full border bg-card text-muted-foreground shadow-lg transition-all hover:text-foreground active:scale-95"
+          >
+            <ArrowDown className="size-4" />
+          </button>
+        )}
 
         {/* composer (hidden on the About view) */}
         {view === "chat" && (
@@ -298,6 +434,7 @@ export default function App() {
                 onSubmit={ask}
                 onStop={stop}
                 busy={busy}
+                disabled={!online}
                 autoFocus
                 thinking={thinking}
                 onToggleThinking={() =>

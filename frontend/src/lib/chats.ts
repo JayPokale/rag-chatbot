@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Answer, ChatMsg } from "@/lib/api";
 
-export type Turn =
+// `at` is stamped when the turn is added; optional so chats saved before the
+// field existed still parse.
+export type Turn = (
   | { kind: "user"; text: string }
   | { kind: "bot"; answer: Answer }
-  | { kind: "draft"; text: string; route?: string; confidence?: number }
-  | { kind: "error"; text: string };
+  | { kind: "draft"; text: string }
+  | { kind: "error"; text: string }
+) & { at?: number };
 
 export interface Chat {
   id: string;
@@ -176,7 +179,7 @@ export function useChats() {
           c.turns.length === 0 && turn.kind === "user"
             ? turn.text.slice(0, 40) + (turn.text.length > 40 ? "…" : "")
             : c.title;
-        return { ...c, title, turns: [...c.turns, turn] };
+        return { ...c, title, turns: [...c.turns, { ...turn, at: turn.at ?? Date.now() }] };
       }),
     );
   }, []);
@@ -188,7 +191,8 @@ export function useChats() {
       prev.map((c) => {
         if (c.id !== id || c.turns.length === 0) return c;
         const turns = c.turns.slice(0, -1);
-        turns.push(turn);
+        const prev = c.turns[c.turns.length - 1];
+        turns.push({ ...turn, at: turn.at ?? prev.at ?? Date.now() });
         return { ...c, turns };
       }),
     );
@@ -215,7 +219,7 @@ export function useChats() {
           if (c.id !== id) return c;
           const before = c.turns.slice(0, index);           // untouched earlier context
           history = toHistory(before);
-          const edited: Turn = { kind: "user", text };
+          const edited: Turn = { kind: "user", text, at: Date.now() };
           return { ...c, turns: [...before, edited] };       // everything after is invalidated
         }),
       );

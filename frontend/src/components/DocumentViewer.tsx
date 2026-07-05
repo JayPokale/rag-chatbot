@@ -128,7 +128,7 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
           )}
 
           {state.phase === "error" && (
-            <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+            <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
               <AlertCircle className="mt-0.5 size-4 shrink-0" />
               <span>{state.message}</span>
             </div>
@@ -137,7 +137,7 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
           {state.phase === "ready" && (
             <>
               {state.nearest && (
-                <p className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                <p className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
                   No exact clause was pinpointed — showing the document's opening section.
                 </p>
               )}

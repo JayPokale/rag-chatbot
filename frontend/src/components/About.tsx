@@ -61,8 +61,8 @@ export function About() {
           <div
             className={`mt-5 flex items-center gap-2 rounded-lg border p-3 text-sm ${
               legalOk
-                ? "border-green-500/30 bg-green-500/5 text-green-400"
-                : "border-amber-500/30 bg-amber-500/5 text-amber-300"
+                ? "border-green-500/30 bg-green-500/5 text-[var(--color-success)]"
+                : "border-amber-500/30 bg-amber-500/5 text-amber-700 dark:text-amber-300"
             }`}
           >
             {legalOk ? <ShieldCheck className="size-4" /> : <ShieldAlert className="size-4" />}

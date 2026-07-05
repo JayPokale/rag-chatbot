@@ -1,19 +1,23 @@
 import { useState, type KeyboardEvent } from "react";
 import { Pencil, Check, X } from "lucide-react";
+import { formatTime } from "@/lib/utils";
 
 /** A user's message bubble with inline edit. Editing resubmits from this point and
  *  invalidates everything after it (context-poisoning guard). */
 export function UserMessage({
   text,
+  at,
   disabled,
   onEdit,
 }: {
   text: string;
+  at?: number;
   disabled?: boolean;
   onEdit: (newText: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(text);
+  const time = formatTime(at);
 
   const commit = () => {
     const v = value.trim();
@@ -45,7 +49,7 @@ export function UserMessage({
               <X className="size-3" /> Cancel
             </button>
             <button onClick={commit}
-              className="inline-flex items-center gap-1 rounded-lg bg-brand px-2.5 py-1 text-xs font-medium text-brand-fg hover:opacity-90">
+              className="inline-flex items-center gap-1 rounded-lg bg-brand px-2.5 py-1 text-xs font-medium text-brand-fg hover:opacity-90 active:scale-95">
               <Check className="size-3" /> Save & resend
             </button>
           </div>
@@ -55,20 +59,27 @@ export function UserMessage({
   }
 
   return (
-    <div className="group flex items-start justify-end gap-2">
-      {!disabled && (
-        <button
-          onClick={() => { setValue(text); setEditing(true); }}
-          aria-label="Edit message"
-          title="Edit — regenerates from here"
-          className="mt-1.5 grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100"
-        >
-          <Pencil className="size-3.5" />
-        </button>
-      )}
-      <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-sm text-brand-fg">
-        {text}
+    <div className="group flex flex-col items-end">
+      <div className="flex items-start justify-end gap-2">
+        {!disabled && (
+          <button
+            onClick={() => { setValue(text); setEditing(true); }}
+            aria-label="Edit message"
+            title="Edit — regenerates from here"
+            className="mt-1.5 grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+          >
+            <Pencil className="size-3.5" />
+          </button>
+        )}
+        <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-sm text-brand-fg">
+          {text}
+        </div>
       </div>
+      {time && (
+        <span className="mt-1 pr-1 text-[10px] text-muted-foreground opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+          {time}
+        </span>
+      )}
     </div>
   );
 }
