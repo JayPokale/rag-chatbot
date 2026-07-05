@@ -17,6 +17,9 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT="${PORT:-8011}"
 TUNNEL="${TUNNEL-gst-demo}"       # named tunnel for gst.jaypokale.me; set TUNNEL="" for a quick URL
 GIT_PULL="${GIT_PULL:-1}"
+# cloudflared creds live NEXT TO the repo (in /Giridhar), not in ~/. Put cert.pem,
+# <tunnel-id>.json and config.yml here. Override with CF_CONFIG_DIR.
+CF_CONFIG_DIR="${CF_CONFIG_DIR:-$(dirname "$PWD")/.cloudflared}"
 
 # read a var from the environment, else from .env — so APP_* work whether exported or in .env
 envget() { local k="$1" v="${!k:-}"; if [ -z "$v" ] && [ -f .env ]; then v="$(grep -E "^${k}=" .env | tail -1 | cut -d= -f2- | tr -d '\r')"; fi; printf '%s' "$v"; }
@@ -99,13 +102,15 @@ if [ -z "$CF" ]; then
   echo "   API is running on :$PORT (pid $UVI). Waiting — Ctrl-C to stop."
   wait "$UVI"; exit 0
 fi
-echo "==> cloudflared: $CF"
+echo "==> cloudflared: $CF   (creds dir: $CF_CONFIG_DIR)"
 
-if [ -n "$TUNNEL" ] && ls "$HOME/.cloudflared/"*.json >/dev/null 2>&1; then
+if [ -n "$TUNNEL" ] && ls "$CF_CONFIG_DIR/"*.json >/dev/null 2>&1; then
   echo "==> named tunnel '$TUNNEL' (gst.jaypokale.me). Ingress must route to http://localhost:$PORT."
-  "$CF" tunnel run --protocol http2 "$TUNNEL"
+  # --config keeps everything in /Giridhar; TUNNEL_ORIGIN_CERT points cert.pem there too.
+  export TUNNEL_ORIGIN_CERT="$CF_CONFIG_DIR/cert.pem"
+  "$CF" tunnel --config "$CF_CONFIG_DIR/config.yml" run --protocol http2 "$TUNNEL"
 else
-  [ -n "$TUNNEL" ] && echo "!! no tunnel creds in ~/.cloudflared — falling back to a quick URL."
+  [ -n "$TUNNEL" ] && echo "!! no tunnel creds (*.json) in $CF_CONFIG_DIR — falling back to a quick URL."
   echo "==> quick ephemeral tunnel -> a https://<random>.trycloudflare.com URL ..."
   "$CF" tunnel --url "http://localhost:$PORT"
 fi
