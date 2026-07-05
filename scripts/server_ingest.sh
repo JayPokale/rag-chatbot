@@ -33,14 +33,24 @@ if pgrep -f "uvicorn gst_rag.api" >/dev/null 2>&1; then
   exit 1
 fi
 
-# venv: repo .venv if present, else the RAM venv from serve_ram.sh
+# venv: repo .venv if present, else the RAM venv from serve_ram.sh, else BUILD it here
+# (first run on a fresh box — no need to run a serve script first).
 if [ -x .venv/bin/python ]; then
   source .venv/bin/activate
 elif [ -x /dev/shm/venv/bin/python ]; then
   source /dev/shm/venv/bin/activate
 else
-  echo "ERROR: no venv. Run scripts/serve_ram.sh once first (it builds /dev/shm/venv)."
-  exit 1
+  echo "==> no venv found — building .venv (first run) ..."
+  if command -v uv >/dev/null 2>&1; then
+    uv venv --python 3.11 .venv
+  else
+    python3 -m venv .venv
+  fi
+  source .venv/bin/activate
+  pip install -U pip
+  pip install -r requirements.txt -r requirements-ml.txt || { echo "pip install failed"; exit 1; }
+  pip install torch --index-url https://download.pytorch.org/whl/cu124 || echo "(torch cu124 install skipped/failed — check GPU wheels)"
+  pip install -e .
 fi
 
 # gst_rag is a plain package dir (not pip-installed): `python scripts/ingest.py` puts
