@@ -22,7 +22,14 @@ GIT_PULL="${GIT_PULL:-1}"
 CF_CONFIG_DIR="${CF_CONFIG_DIR:-$(dirname "$PWD")/.cloudflared}"
 
 # read a var from the environment, else from .env — so APP_* work whether exported or in .env
-envget() { local k="$1" v="${!k:-}"; if [ -z "$v" ] && [ -f .env ]; then v="$(grep -E "^${k}=" .env | tail -1 | cut -d= -f2- | tr -d '\r')"; fi; printf '%s' "$v"; }
+envget() {
+  local k="$1" v=""
+  v="$(printenv "$k" 2>/dev/null || true)"
+  if [ -z "$v" ] && [ -f .env ]; then
+    v="$(grep -E "^${k}=" .env | tail -1 | cut -d= -f2- | tr -d '\r')"
+  fi
+  printf '%s' "$v"
+}
 export APP_USERNAME="$(envget APP_USERNAME)"; export APP_USERNAME="${APP_USERNAME:-admin}"
 export APP_PASSWORD="$(envget APP_PASSWORD)"
 export APP_SECRET="$(envget APP_SECRET)"; export APP_SECRET="${APP_SECRET:-gst-$(hostname)-change-me}"
