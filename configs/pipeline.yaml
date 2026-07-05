@@ -164,8 +164,12 @@ dedup:
                             #   collapsed citation diversity, hence default false.
 
 cache:
-  enabled: true
-  similarity_threshold: 0.95
+  enabled: false            # OFF (2026-07-06): the semantic cache is the highest-risk
+                            #   "wrong answer to a different question" component, and on a
+                            #   local-vLLM H100 the latency it saves is negligible. Owner
+                            #   prioritises accuracy >> latency. Re-enable only with a high
+                            #   threshold + strong meta match if a load test needs it.
+  similarity_threshold: 0.97  # raised from 0.95 for when it IS enabled — near-duplicate only
   ttl_seconds: 86400
 
 generation:

@@ -60,18 +60,40 @@ _REFERENCE = re.compile(
     r"above|previous|earlier|former|latter|he|she|him|her|his)\b", re.I)
 
 
+# A self-contained legal question — names its own section/rule/form/topic — should NEVER
+# be rewritten against history just because it contains a stray "it"/"the". That false
+# trigger rewrote a full credit-note question into the PRIOR question and served the wrong
+# answer (2026-07-06). Presence of any of these = the question stands on its own.
+_SELF_CONTAINED = re.compile(
+    r"\b(section|sec\.?|rule|form|gstr|schedule|notification|circular|chapter|"
+    r"under which|what is|explain|define|conditions?|time limit|due date|eligibility|"
+    r"credit note|debit note|input tax credit|e-?way bill|composition|registration)\b",
+    re.I)
+
+
 def _needs_context(query: str) -> bool:
     """Decide if THIS message needs prior turns to be understood. Self-contained
-    questions and social messages do not (skip the rewrite + its LLM call);
-    pronoun/elision follow-ups and terse fragments do. Deterministic, no LLM."""
+    questions and social messages do not (skip the rewrite + its LLM call); only a
+    terse fragment or a message that OPENS with an elision cue does. Deterministic, no LLM.
+
+    Conservative on purpose: a wrong rewrite silently answers a DIFFERENT question, which
+    is far worse than missing a context rewrite. So a long question that merely contains a
+    pronoun is treated as self-contained — a mid-sentence 'it' is not enough to rewrite."""
     q = (query or "").strip()
     if not q:
         return False
     if looks_conversational(q):      # "Hello", "thanks", "ok" — never rewrite
         return False
-    if _ELISION.search(q) or _REFERENCE.search(q):
+    words = q.split()
+    # a clearly self-contained legal question never needs history, even with a stray pronoun
+    if _SELF_CONTAINED.search(q) and len(words) >= 6:
+        return False
+    if _ELISION.search(q):           # OPENS with "and/also/what about…" -> a follow-up
         return True
-    if len(q.split()) <= 4:          # terse follow-up likely elides ("for trucks?")
+    if len(words) <= 4:              # terse fragment likely elides ("for trucks?")
+        return True
+    # a short-ish question leaning on a pronoun (and not self-contained) may be a follow-up
+    if len(words) <= 12 and _REFERENCE.search(q):
         return True
     return False
 
@@ -113,6 +135,17 @@ def condense(query: str, history: Optional[list[dict]]) -> str:
             out = out[len(prefix):].strip()
     # guard against a degenerate rewrite (model refused / returned the whole history)
     if len(out) > 400 or not out:
+        return query
+    # Anti-hijack guard: a valid rewrite RESOLVES references in the follow-up, so it keeps
+    # most of the follow-up's own content words. If the rewrite shares almost nothing with
+    # the original (the model answered the PRIOR question instead), distrust it and keep the
+    # raw query — this is what stopped a credit-note question becoming a time-of-supply one.
+    def _content_words(s: str) -> set[str]:
+        return {w for w in re.findall(r"[a-z0-9]+", s.lower()) if len(w) > 3}
+    ow, rw = _content_words(query), _content_words(out)
+    if ow and len(ow & rw) / len(ow) < 0.4:
+        log.warning("condense rewrite shares <40%% of the query's words (%r -> %r); "
+                    "keeping raw query", query, out)
         return query
     if out != query:
         log.info("condensed follow-up: %r -> %r", query, out)

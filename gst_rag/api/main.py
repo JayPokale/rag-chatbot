@@ -289,6 +289,29 @@ def metrics() -> dict:
     return snapshot()
 
 
+@app.get("/api")
+def api_get(q: str, thinking: bool = False) -> dict:
+    """Direct GET route for quick testing from a browser / curl:
+        https://gst.jaypokale.me/api?q=conditions for input tax credit under section 16
+    Returns a compact JSON: the answer text, route, confidence, and cited documents.
+    Single-shot (no chat history) so it's reproducible."""
+    if not q or not q.strip():
+        raise HTTPException(status_code=400, detail="pass ?q=<your question>")
+    ans = answer_query(q.strip(), thinking=thinking)
+    return {
+        "question": q.strip(),
+        "answer": ans.text,
+        "route": ans.route,
+        "confidence": ans.confidence,
+        "abstained": ans.abstained,
+        "cited_documents": [
+            {"label": c.label, "section": c.section_number,
+             "notification": c.notification_number, "source_url": c.source_url}
+            for c in (ans.citations or [])
+        ],
+    }
+
+
 @app.post("/query", response_model=Answer)
 def query(body: QueryIn) -> Answer:
     _validate_request(body)
