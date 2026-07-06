@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { X, ExternalLink, FileText, Loader2, Sparkles, AlertCircle } from "lucide-react";
+import { X, ExternalLink, FileText, Sparkles, AlertCircle } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { getSection, getDocument, type RenderedSection } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { DocSkeleton } from "@/components/Skeleton";
 
 export interface DocRequest {
   docId: string;
@@ -65,21 +66,25 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
   const section = state.phase === "ready" ? state.section : null;
 
   return (
-    <>
+    <AnimatePresence>
+      {open && (
+      <div className="fixed inset-0 z-50" key="doc-viewer">
       {/* backdrop */}
-      <div
-        className={cn(
-          "fixed inset-0 z-50 bg-black/50 transition-opacity duration-200",
-          open ? "opacity-100" : "pointer-events-none opacity-0",
-        )}
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.2 }}
+        className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
         onClick={onClose}
       />
       {/* panel */}
-      <aside
-        className={cn(
-          "fixed inset-y-0 right-0 z-50 flex w-full max-w-xl flex-col border-l bg-card shadow-2xl transition-transform duration-300 ease-out",
-          open ? "translate-x-0" : "translate-x-full",
-        )}
+      <motion.aside
+        initial={{ x: "100%" }}
+        animate={{ x: 0 }}
+        exit={{ x: "100%" }}
+        transition={{ type: "spring", stiffness: 340, damping: 36 }}
+        className="absolute inset-y-0 right-0 flex w-full max-w-xl flex-col border-l bg-card pop-shadow"
         role="dialog"
         aria-modal="true"
       >
@@ -121,11 +126,7 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
 
         {/* body */}
         <div className="flex-1 overflow-y-auto px-5 py-4">
-          {state.phase === "loading" && (
-            <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> loading section…
-            </div>
-          )}
+          {state.phase === "loading" && <DocSkeleton />}
 
           {state.phase === "error" && (
             <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
@@ -166,7 +167,9 @@ export function DocumentViewer({ request, onClose }: { request: DocRequest | nul
             </>
           )}
         </div>
-      </aside>
-    </>
+      </motion.aside>
+      </div>
+      )}
+    </AnimatePresence>
   );
 }

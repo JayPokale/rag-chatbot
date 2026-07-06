@@ -53,6 +53,12 @@ def web_enabled() -> bool:
     return bool(get_settings().p("orchestration", "web_enabled", default=False))
 
 
+def internet_fallback_enabled() -> bool:
+    """Tier-2.5: open-web (no allowlist) search between the official tier and pure model
+    memory. Off by default in code; production turns it on in configs/pipeline.yaml."""
+    return bool(get_settings().p("orchestration", "internet_fallback_enabled", default=False))
+
+
 def _allowlist() -> list[str]:
     return list(get_settings().p("orchestration", "web_allowlist", default=OFFICIAL_DOMAINS_DEFAULT))
 
@@ -81,6 +87,27 @@ def search_official(query: str) -> Optional[WebResult]:
         log.warning("web result %s not in allowlist; dropping", res.url)
         return None
     # fetched page text is untrusted -> scan for prompt-injection before it reaches the LLM
+    from ..query.security import scan_input
+
+    clean, _ = scan_input(res.text)
+    return WebResult(text=clean, url=res.url, fetched_at=res.fetched_at)
+
+
+def search_internet(query: str) -> Optional[WebResult]:
+    """Open-web search — NO domain allowlist. Fires only after the official tier failed,
+    as the last stop before answering from model memory. Same injected provider (an empty
+    allowlist tells it to search the whole web) and the same injection scan; what changes
+    is the labelling upstream: these answers ship under an explicit 'from the internet /
+    unofficial' banner so the user can weigh them accordingly."""
+    if not internet_fallback_enabled() or _PROVIDER is None:
+        return None
+    try:
+        res = _PROVIDER(query, [])                 # empty allowlist = unrestricted search
+    except Exception as e:  # a flaky search backend must never break the pipeline
+        log.warning("open-web provider error (%s); skipping internet tier", e)
+        return None
+    if res is None or not (res.text or "").strip():
+        return None
     from ..query.security import scan_input
 
     clean, _ = scan_input(res.text)

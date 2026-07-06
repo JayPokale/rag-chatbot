@@ -108,6 +108,11 @@ orchestration:
                             #   import, so a recency/fact query that retrieval can't answer is
                             #   looked up on official GST domains BEFORE the general fallback.
                             #   Set GST_WEB_PROVIDER=off (or web_enabled:false) to disable.
+  internet_fallback_enabled: true   # Tier-2.5 open-web fallback. When the corpus misses AND the
+                            #   official domains have nothing, search the open internet (junk
+                            #   hosts filtered) before answering from model memory. Answers are
+                            #   labelled route="internet" + an unofficial-source disclaimer so
+                            #   the UI badges them; the body has no banner (labelling v3).
   web_allowlist:            # results accepted ONLY from these domains (+ their subdomains)
     - cbic-gst.gov.in
     - gst.gov.in

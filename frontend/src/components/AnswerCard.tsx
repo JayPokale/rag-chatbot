@@ -12,8 +12,9 @@ function splitNote(text: string): [string, string | null] {
   return [text.slice(0, idx), text.slice(idx).trim()];
 }
 
-const ROUTE_TAG: Record<string, { icon: typeof BookOpen; label: string }> = {
+const ROUTE_TAG: Record<string, { icon: typeof BookOpen; label: string; tone?: string }> = {
   web: { icon: Globe, label: "Official source" },
+  internet: { icon: Globe, label: "From the internet", tone: "text-warning" },
   general: { icon: BookOpen, label: "General knowledge" },
   provision: { icon: ShieldCheck, label: "From documents" },
   multi_hop: { icon: ShieldCheck, label: "From documents" },
@@ -39,7 +40,7 @@ export function AnswerCard({
   const time = formatTime(at);
 
   return (
-    <div className="animate-fade-up group/answer w-full rounded-2xl border bg-card p-5 card-shadow sm:p-6">
+    <div className="group/answer w-full rounded-2xl border bg-card p-5 card-shadow sm:p-6">
       <Markdown text={body} />
 
       {note && (
@@ -53,7 +54,7 @@ export function AnswerCard({
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5">
         <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
           {tag && (
-            <span className="inline-flex items-center gap-1.5">
+            <span className={`inline-flex items-center gap-1.5 ${tag.tone ?? ""}`}>
               <tag.icon className="size-3.5" />
               {tag.label}
             </span>

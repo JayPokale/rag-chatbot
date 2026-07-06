@@ -44,8 +44,9 @@ BATTERY = [
      "interest do I owe on Rs 2,00,000 GST paid 45 days late?"),
     # NOTE: "latest GST Council meeting" is NOT corpus-absent — the index holds the
     # 56th-meeting doc (Sept 2025) and answers it grounded. Use a genuinely foreign
-    # question so this row tests the labelled general-knowledge fallback.
-    ("corpus_absent", {"general", "web"},
+    # question so this row tests the labelled fallback chain: official web (won't have
+    # UK VAT) -> open internet (route "internet", the usual winner) -> general.
+    ("corpus_absent", {"general", "web", "internet"},
      "What is the VAT registration threshold in the United Kingdom?"),
 ]
 

@@ -163,8 +163,8 @@ export function Sidebar({
         open ? "flex" : "hidden md:flex",
       )}
     >
-      <div className="flex items-center gap-2 border-b px-4 py-3">
-        <span className="grid size-7 place-items-center rounded-lg bg-brand text-brand-fg">
+      <div className="flex items-center gap-2.5 border-b px-4 py-3">
+        <span className="grid size-7 place-items-center rounded-lg bg-gradient-to-br from-brand to-brand-2 text-brand-fg">
           <Scale className="size-4" />
         </span>
         <span className="text-sm font-semibold tracking-tight">
@@ -175,7 +175,7 @@ export function Sidebar({
       <div className="border-b p-3">
         <button
           onClick={onNew}
-          className="flex w-full items-center justify-center gap-2 rounded-lg bg-foreground px-3 py-2 text-sm font-medium text-background transition-colors hover:bg-foreground/90"
+          className="flex w-full items-center justify-center gap-2 rounded-xl bg-foreground px-3 py-2 text-sm font-medium text-background transition-all hover:bg-foreground/90 active:scale-[0.98]"
         >
           <Plus className="size-4" /> New chat
         </button>

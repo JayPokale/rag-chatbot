@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Undo2, X } from "lucide-react";
+import { motion } from "motion/react";
 
 interface Props {
   message: string;
@@ -9,7 +10,8 @@ interface Props {
 }
 
 /** Transient toast with an Undo action. Auto-dismisses (default 6s). Used after a chat
- *  deletion so the action is reversible. aria-live=polite so screen readers announce it. */
+ *  deletion so the action is reversible. aria-live=polite so screen readers announce it.
+ *  Rendered inside an AnimatePresence in App so it springs in and out. */
 export function UndoToast({ message, onUndo, onDismiss, timeoutMs = 6000 }: Props) {
   useEffect(() => {
     const t = setTimeout(onDismiss, timeoutMs);
@@ -17,15 +19,19 @@ export function UndoToast({ message, onUndo, onDismiss, timeoutMs = 6000 }: Prop
   }, [onDismiss, timeoutMs]);
 
   return (
-    <div
+    <motion.div
       role="status"
       aria-live="polite"
-      className="animate-fade-up fixed bottom-4 left-1/2 z-[110] flex -translate-x-1/2 items-center gap-3 rounded-xl border bg-card px-4 py-2.5 text-sm shadow-2xl"
+      initial={{ opacity: 0, y: 24, scale: 0.96, x: "-50%" }}
+      animate={{ opacity: 1, y: 0, scale: 1, x: "-50%" }}
+      exit={{ opacity: 0, y: 16, scale: 0.97, x: "-50%" }}
+      transition={{ type: "spring", stiffness: 380, damping: 30 }}
+      className="fixed bottom-4 left-1/2 z-[110] flex items-center gap-3 rounded-xl border bg-card px-4 py-2.5 text-sm pop-shadow"
     >
       <span className="text-card-foreground">{message}</span>
       <button
         onClick={onUndo}
-        className="inline-flex items-center gap-1 rounded-lg bg-brand px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-brand/90"
+        className="inline-flex items-center gap-1 rounded-lg bg-brand px-2.5 py-1 text-xs font-medium text-brand-fg transition-all hover:opacity-90 active:scale-95"
       >
         <Undo2 className="size-3.5" /> Undo
       </button>
@@ -36,6 +42,6 @@ export function UndoToast({ message, onUndo, onDismiss, timeoutMs = 6000 }: Prop
       >
         <X className="size-3.5" />
       </button>
-    </div>
+    </motion.div>
   );
 }

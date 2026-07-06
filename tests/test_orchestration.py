@@ -18,13 +18,16 @@ class _QA:
 
 
 class _Cfg:
-    def __init__(self, web=False, allow=None):
+    def __init__(self, web=False, internet=False, allow=None):
         self.web = web
+        self.internet = internet
         self.allow = allow or OFFICIAL_DOMAINS_DEFAULT
 
     def p(self, *keys, default=None):
         if keys == ("orchestration", "web_enabled"):
             return self.web
+        if keys == ("orchestration", "internet_fallback_enabled"):
+            return self.internet
         if keys == ("orchestration", "web_allowlist"):
             return self.allow
         return default
@@ -153,6 +156,61 @@ def test_orchestrate_web_answer_is_summarised(monkeypatch):
         set_provider(None)
 
 
+# --- Tier-2.5: open-internet fallback (official miss -> open web -> general) ---
+
+def test_internet_tier_fires_when_official_has_nothing(monkeypatch):
+    # provider: nothing on the official allowlist, a hit on the open web (empty allowlist)
+    monkeypatch.setattr("gst_rag.orchestration.web.get_settings",
+                        lambda: _Cfg(web=True, internet=True))
+    monkeypatch.setattr("gst_rag.llm.generate.web_summarize", lambda q, src, url: src)
+    set_provider(lambda q, allow:
+                 None if allow else WebResult("blog explains rule 14A", "https://taxguru.in/x", "t"))
+    try:
+        a = orchestrate_fallback("what is rule 14A", _QA("what is rule 14A"),
+                                 "provision", 0.2, general_fn=_gen)
+        assert a.route == "internet"
+        assert "blog explains rule 14A" in a.text and "taxguru.in" in a.text
+        assert "unofficial" in a.disclaimer.lower()
+        assert not a.text.startswith("🌐")            # labelling v3: NO banner in the body
+    finally:
+        set_provider(None)
+
+
+def test_internet_tier_disabled_falls_to_general(monkeypatch):
+    monkeypatch.setattr("gst_rag.orchestration.web.get_settings",
+                        lambda: _Cfg(web=True, internet=False))
+    set_provider(lambda q, allow:
+                 None if allow else WebResult("blog", "https://taxguru.in/x", "t"))
+    try:
+        a = orchestrate_fallback("what is rule 14A", _QA("what is rule 14A"),
+                                 "provision", 0.2, general_fn=_gen)
+        assert a.route == "general"                   # tier off -> straight to general
+    finally:
+        set_provider(None)
+
+
+def test_official_tier_still_wins_over_internet(monkeypatch):
+    # both tiers could answer -> the official one is used (higher trust, tried first)
+    monkeypatch.setattr("gst_rag.orchestration.web.get_settings",
+                        lambda: _Cfg(web=True, internet=True))
+    monkeypatch.setattr("gst_rag.llm.generate.web_summarize", lambda q, src, url: src)
+    set_provider(lambda q, allow:
+                 WebResult("portal text", "https://gst.gov.in/x", "t") if allow
+                 else WebResult("blog text", "https://taxguru.in/x", "t"))
+    try:
+        a = orchestrate_fallback("latest rate?", _QA("latest rate?"), "rate", 0.2, general_fn=_gen)
+        assert a.route == "web" and "portal text" in a.text
+    finally:
+        set_provider(None)
+
+
+def test_search_internet_no_provider_is_noop(monkeypatch):
+    from gst_rag.orchestration import search_internet
+    monkeypatch.setattr("gst_rag.orchestration.web.get_settings",
+                        lambda: _Cfg(internet=True))
+    assert search_internet("anything") is None        # conftest cleared the provider
+
+
 # --- default provider: offline-safe, allowlist-filtering HTTP backend ---
 
 from gst_rag.orchestration.providers import _unwrap, default_web_provider
@@ -193,6 +251,32 @@ def test_default_provider_drops_offsite_redirect(monkeypatch):
     monkeypatch.setattr(prov, "_search", lambda q, allow: "https://gst.gov.in/x")
     monkeypatch.setattr(prov, "_fetch_text", lambda url: ("blog", "https://cleartax.in/blog"))
     assert default_web_provider("q", OFFICIAL_DOMAINS_DEFAULT) is None
+
+
+def test_default_provider_open_mode_tries_candidates_in_order(monkeypatch):
+    import gst_rag.orchestration.providers as prov
+
+    # empty allowlist = open-web mode: first candidate is a dead page, second wins
+    monkeypatch.setattr(prov, "_search_open",
+                        lambda q, limit=3: ["https://dead.example/x", "https://taxguru.in/y"])
+
+    def fetch(url):
+        if "dead.example" in url:
+            raise RuntimeError("404")
+        return ("useful blog text", url)
+
+    monkeypatch.setattr(prov, "_fetch_text", fetch)
+    r = default_web_provider("rule 14A", [])
+    assert r is not None and r.url == "https://taxguru.in/y" and "useful blog" in r.text
+
+
+def test_open_web_skips_junk_hosts():
+    from gst_rag.orchestration.providers import _skippable
+    assert _skippable("https://www.youtube.com/watch?v=x")
+    assert _skippable("https://x.com/somebody/status/1")
+    assert _skippable("ftp://weird.example/f")
+    assert not _skippable("https://taxguru.in/gst/rule-14a")
+    assert not _skippable("https://cleartax.in/s/gst")
 
 
 # --- web-summary model selection ---

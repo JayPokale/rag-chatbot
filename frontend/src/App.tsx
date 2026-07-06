@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { PanelLeft, CircleDot, CircleOff, Plus, ArrowLeft, ArrowDown, WifiOff, RefreshCw } from "lucide-react";
 import { streamQuery, healthApi, type StreamStatus, type ChatMsg } from "@/lib/api";
 import { useChats, toHistory, type Chat } from "@/lib/chats";
@@ -13,7 +14,7 @@ import { DocumentViewer, type DocRequest } from "@/components/DocumentViewer";
 import { About } from "@/components/About";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { UndoToast } from "@/components/UndoToast";
-import { ThemeToggle } from "@/components/ThemeToggle";
+import { ThemeMenu } from "@/components/ThemeMenu";
 import { logAttribution } from "@/lib/appMeta";
 
 type PendingDelete = { ids: string[]; label: string };
@@ -45,9 +46,19 @@ export default function App() {
 
   useEffect(() => {
     logAttribution();          // transparent authorship credit in the console
-    healthApi()
-      .then((h) => setHealth({ ok: true, chunks: h.indexed_chunks }))
-      .catch(() => setHealth({ ok: false, chunks: 0 }));
+    const check = () =>
+      healthApi()
+        .then((h) => setHealth({ ok: true, chunks: h.indexed_chunks }))
+        .catch(() => setHealth({ ok: false, chunks: 0 }));
+    check();
+    // the backend can come and go independently of the browser's connectivity —
+    // re-check periodically and when the network returns so the chip stays honest
+    const t = setInterval(check, 30_000);
+    window.addEventListener("online", check);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("online", check);
+    };
   }, []);
 
   // browser connectivity — pauses the composer and shows a banner while offline
@@ -261,9 +272,18 @@ export default function App() {
   return (
     <div className="flex h-screen overflow-hidden">
       {/* mobile sidebar overlay */}
-      {mobileSidebar && (
-        <div className="fixed inset-0 z-40 bg-black/50 md:hidden" onClick={() => setMobileSidebar(false)} />
-      )}
+      <AnimatePresence>
+        {mobileSidebar && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-40 bg-black/50 md:hidden"
+            onClick={() => setMobileSidebar(false)}
+          />
+        )}
+      </AnimatePresence>
       <div
         className={cn(
           "z-50 max-md:fixed max-md:inset-y-0 max-md:left-0",
@@ -333,7 +353,7 @@ export default function App() {
                 </>
               )}
             </div>
-            <ThemeToggle />
+            <ThemeMenu />
             <button
               onClick={create}
               className="grid size-9 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:scale-95 md:hidden"
@@ -344,14 +364,22 @@ export default function App() {
           </div>
         </header>
 
-        {!online && (
-          <div
-            role="status"
-            className="flex items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-700 dark:text-amber-300"
-          >
-            <WifiOff className="size-3.5" /> You're offline — sending is paused until the connection returns.
-          </div>
-        )}
+        <AnimatePresence>
+          {!online && (
+            <motion.div
+              role="status"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className="overflow-hidden border-b border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300"
+            >
+              <div className="flex items-center justify-center gap-2 px-4 py-1.5">
+                <WifiOff className="size-3.5" /> You're offline — sending is paused until the connection returns.
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* messages */}
         <div ref={scrollRef} onScroll={onScroll} className="flex-1 overflow-y-auto">
@@ -365,48 +393,52 @@ export default function App() {
               <div className="flex flex-col gap-4">
                 {active!.turns.map((t, i) => {
                   const isLast = i === lastIdx;
+                  let body: ReactNode;
                   if (t.kind === "user") {
-                    return (
-                      <div key={i} className="cv-auto">
-                        <UserMessage
-                          text={t.text}
-                          at={t.at}
-                          disabled={busy}
-                          onEdit={(newText) => editMessage(i, newText)}
-                        />
+                    body = (
+                      <UserMessage
+                        text={t.text}
+                        at={t.at}
+                        disabled={busy}
+                        onEdit={(newText) => editMessage(i, newText)}
+                      />
+                    );
+                  } else if (t.kind === "bot") {
+                    body = (
+                      <AnswerCard
+                        answer={t.answer}
+                        at={t.at}
+                        onOpenDoc={setDocReq}
+                        onRegenerate={isLast && !busy ? regenerate : undefined}
+                      />
+                    );
+                  } else if (t.kind === "draft") {
+                    body = <StreamingAnswer text={t.text} steps={steps} />;
+                  } else {
+                    body = (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                        <span>{t.text}</span>
+                        {isLast && !busy && (
+                          <button
+                            onClick={regenerate}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 px-2.5 py-1 text-xs font-medium transition-colors hover:bg-destructive/15 active:scale-95"
+                          >
+                            <RefreshCw className="size-3" /> Try again
+                          </button>
+                        )}
                       </div>
                     );
-                  }
-                  if (t.kind === "bot") {
-                    return (
-                      <div key={i} className="cv-auto">
-                        <AnswerCard
-                          answer={t.answer}
-                          at={t.at}
-                          onOpenDoc={setDocReq}
-                          onRegenerate={isLast && !busy ? regenerate : undefined}
-                        />
-                      </div>
-                    );
-                  }
-                  if (t.kind === "draft") {
-                    return <StreamingAnswer key={i} text={t.text} steps={steps} />;
                   }
                   return (
-                    <div
+                    <motion.div
                       key={i}
-                      className="animate-fade-up flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+                      initial={{ opacity: 0, y: 14, scale: 0.985 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      transition={{ type: "spring", stiffness: 300, damping: 30 }}
+                      className="cv-auto"
                     >
-                      <span>{t.text}</span>
-                      {isLast && !busy && (
-                        <button
-                          onClick={regenerate}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 px-2.5 py-1 text-xs font-medium transition-colors hover:bg-destructive/15 active:scale-95"
-                        >
-                          <RefreshCw className="size-3" /> Try again
-                        </button>
-                      )}
-                    </div>
+                      {body}
+                    </motion.div>
                   );
                 })}
               </div>
@@ -416,15 +448,21 @@ export default function App() {
         </div>
 
         {/* jump to latest — appears when the reader scrolled up */}
-        {view === "chat" && !empty && !stick && (
-          <button
-            onClick={() => scrollToBottom("smooth")}
-            aria-label="Scroll to latest message"
-            className="animate-fade-in absolute bottom-32 left-1/2 z-10 grid size-9 -translate-x-1/2 place-items-center rounded-full border bg-card text-muted-foreground shadow-lg transition-all hover:text-foreground active:scale-95"
-          >
-            <ArrowDown className="size-4" />
-          </button>
-        )}
+        <AnimatePresence>
+          {view === "chat" && !empty && !stick && (
+            <motion.button
+              initial={{ opacity: 0, y: 8, scale: 0.9, x: "-50%" }}
+              animate={{ opacity: 1, y: 0, scale: 1, x: "-50%" }}
+              exit={{ opacity: 0, y: 8, scale: 0.9, x: "-50%" }}
+              transition={{ type: "spring", stiffness: 400, damping: 28 }}
+              onClick={() => scrollToBottom("smooth")}
+              aria-label="Scroll to latest message"
+              className="absolute bottom-32 left-1/2 z-10 grid size-9 place-items-center rounded-full border bg-card text-muted-foreground pop-shadow transition-colors hover:text-foreground"
+            >
+              <ArrowDown className="size-4" />
+            </motion.button>
+          )}
+        </AnimatePresence>
 
         {/* composer (hidden on the About view) */}
         {view === "chat" && (
@@ -471,16 +509,19 @@ export default function App() {
         onCancel={() => setPendingDelete(null)}
       />
 
-      {undo && (
-        <UndoToast
-          message={undo.message}
-          onUndo={() => {
-            restore(undo.removed);
-            setUndo(null);
-          }}
-          onDismiss={() => setUndo(null)}
-        />
-      )}
+      <AnimatePresence>
+        {undo && (
+          <UndoToast
+            key="undo"
+            message={undo.message}
+            onUndo={() => {
+              restore(undo.removed);
+              setUndo(null);
+            }}
+            onDismiss={() => setUndo(null)}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

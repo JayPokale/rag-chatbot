@@ -9,7 +9,13 @@ from typing import Callable, Optional
 
 from ..logging_utils import get_logger
 from ..schema import Answer
-from .web import WebResult, search_official, web_enabled
+from .web import (
+    WebResult,
+    internet_fallback_enabled,
+    search_internet,
+    search_official,
+    web_enabled,
+)
 
 log = get_logger("orchestration.orchestrator")
 
@@ -23,10 +29,10 @@ _FACT_CUE = re.compile(
     re.I,
 )
 
-_WEB_BANNER = (
-    "🌐 *From an official source* (not in our ingested document set — verify against the "
-    "live page):\n\n"
-)
+# Labelling policy (owner): NO banner text inside the answer body. The route
+# ("web" / "internet") and the disclaimer field are the labelling — the UI renders a
+# badge from them. The body reads like a normal answer; only the source line is kept
+# (it is the citation for a fetched page).
 
 # The web summariser saying "the source doesn't answer this" is a NON-answer: shipping it
 # under the official-source banner (as happened for Rule 14A) reads like an answer while
@@ -74,13 +80,11 @@ def _is_stub(text: str) -> bool:
     return text.lstrip().startswith("[STUB ANSWER")
 
 
-def _answer_from_web(query: str, qa, wr: WebResult, confidence: float) -> Optional[Answer]:
-    """Build a labelled, attributed Answer from an official-source fetch. The page text is
-    already allowlist-checked + injection-scanned by the web tool; here we LLM-summarise it
-    into a tight answer (the raw page is noisy), falling back to the raw snippet when no
-    live LLM is configured. Returns None when the fetched page does NOT actually answer
-    the question — the caller then abstains honestly instead of shipping a banner-wrapped
-    non-answer."""
+def _summarise(query: str, qa, wr: WebResult) -> Optional[str]:
+    """LLM-summarise a fetched page into a tight answer (the raw page is noisy), falling
+    back to the raw snippet when no live LLM is configured. Returns None when the page
+    does NOT actually answer the question — the caller then tries the next tier instead
+    of shipping a banner-wrapped non-answer."""
     question = getattr(qa, "raw", None) or query
     raw = (wr.text or "").strip()
     body = raw
@@ -98,7 +102,16 @@ def _answer_from_web(query: str, qa, wr: WebResult, confidence: float) -> Option
     if _WEB_NO_ANSWER.search(body):
         log.info("web tier fetched %s but it doesn't answer the question; skipping", wr.url)
         return None
-    text = f"{_WEB_BANNER}{body}\n\nSource: {wr.url} (retrieved {wr.fetched_at})"
+    return body
+
+
+def _answer_from_web(query: str, qa, wr: WebResult, confidence: float) -> Optional[Answer]:
+    """Labelled, attributed Answer from an OFFICIAL-source fetch (allowlist-checked +
+    injection-scanned by the web tool). None when the page doesn't answer the question."""
+    body = _summarise(query, qa, wr)
+    if body is None:
+        return None
+    text = f"{body}\n\nSource: {wr.url} (retrieved {wr.fetched_at})"
     return Answer(
         query=query, route="web", text=text,
         confidence=max(confidence, 0.5), abstained=False,
@@ -107,22 +120,49 @@ def _answer_from_web(query: str, qa, wr: WebResult, confidence: float) -> Option
     )
 
 
+def _answer_from_internet(query: str, qa, wr: WebResult, confidence: float) -> Optional[Answer]:
+    """Labelled Answer from an OPEN-WEB fetch (Tier-2.5). Same summarise + no-answer guard
+    as the official tier, but the route, banner and disclaimer all say 'internet /
+    unofficial' — the user must be able to tell this apart from grounded or official
+    answers at a glance. Confidence is floored lower than the official tier's."""
+    body = _summarise(query, qa, wr)
+    if body is None:
+        return None
+    text = f"{body}\n\nSource: {wr.url} (retrieved {wr.fetched_at})"
+    return Answer(
+        query=query, route="internet", text=text,
+        confidence=max(confidence, 0.35), abstained=False,
+        as_of=str(qa.as_of) if getattr(qa, "as_of", None) else None,
+        disclaimer="Found via an open internet search of unofficial sources. Treat it as "
+                   "a pointer, not authority — verify against CBIC / the GST portal.",
+    )
+
+
 def orchestrate_fallback(
     query: str, qa, route_name: str, confidence: float,
     *, general_fn: Callable[..., Optional[Answer]], hits=None,
 ) -> Optional[Answer]:
-    """Escalate a failed grounded answer: official web (enabled + fact-seeking) -> general
+    """Escalate a failed grounded answer: official web -> open internet -> general
     knowledge. Returns an Answer, or None when no tier can answer (caller then abstains).
 
-    `general_fn` is the pipeline's existing general fallback, injected to avoid an import
-    cycle. `hits` (1.1) are the low-confidence retrieved chunks, forwarded so the general
-    tier can answer open-book instead of purely from memory. With the web tool off (the
-    default), this is exactly `general_fn` — no behaviour change until the web tier is
-    explicitly enabled AND a provider is registered."""
-    if web_enabled() and should_try_web(qa):
-        wr = search_official(query)
-        if wr is not None:
-            ans = _answer_from_web(query, qa, wr, confidence)
-            if ans is not None:                     # page didn't answer -> next tier
-                return ans
+    The internet tier (2.5) exists because the official allowlist is narrow: when neither
+    the corpus nor the five official portals have the answer, an open-web page — clearly
+    labelled as unofficial — still beats the model answering from memory. `general_fn` is
+    the pipeline's existing general fallback, injected to avoid an import cycle. `hits`
+    (1.1) are the low-confidence retrieved chunks, forwarded so the general tier can
+    answer open-book instead of purely from memory. With both web tools off (the code
+    default), this is exactly `general_fn`."""
+    if should_try_web(qa):
+        if web_enabled():
+            wr = search_official(query)
+            if wr is not None:
+                ans = _answer_from_web(query, qa, wr, confidence)
+                if ans is not None:                 # page didn't answer -> next tier
+                    return ans
+        if internet_fallback_enabled():
+            wr = search_internet(query)
+            if wr is not None:
+                ans = _answer_from_internet(query, qa, wr, confidence)
+                if ans is not None:
+                    return ans
     return general_fn(query, qa, route_name, confidence, hits=hits)

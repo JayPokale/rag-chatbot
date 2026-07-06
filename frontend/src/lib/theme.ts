@@ -28,11 +28,7 @@ export function useTheme() {
     return () => mq.removeEventListener("change", onChange);
   }, [theme]);
 
-  // cycle light → dark → system
-  const cycle = () =>
-    setThemeState((t) => (t === "light" ? "dark" : t === "dark" ? "system" : "light"));
-
-  return { theme, setTheme: setThemeState, cycle };
+  return { theme, setTheme: setThemeState };
 }
 
 // apply saved theme ASAP (called from main before render to avoid a flash)

@@ -3,49 +3,53 @@
 @variant dark (&:where(.dark, .dark *));
 
 /* ─────────────────────────────────────────────────────────────────────────
-   GST RAG — minimal, premium design system. Neutral base + one indigo accent.
-   Light and dark are first-class; the .dark class on <html> flips everything.
-   Inspired by the restraint of Linear / Vercel / Perplexity — original tokens.
+   GST RAG — design system v2. Neutral base, one violet accent + cyan pairing,
+   ambient glow, layered shadows, motion-first. Light and dark are first-class;
+   the .dark class on <html> flips everything.
    ───────────────────────────────────────────────────────────────────────── */
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --radius: 0.75rem;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
 
-  --animate-fade-up: fade-up 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-fade-in: fade-in 0.3s ease-out both;
   --animate-step-in: step-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
 
-  @keyframes fade-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
   @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
   @keyframes step-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
   @keyframes pulse-ring { 0% { transform: scale(0.85); opacity: 0.5; } 70%, 100% { transform: scale(2.2); opacity: 0; } }
   @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+  @keyframes sweep { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
   @keyframes spin { to { transform: rotate(360deg); } }
 }
 
 /* Light (default) */
 :root {
   --color-background: oklch(0.99 0.002 260);
-  --color-foreground: oklch(0.22 0.01 260);
+  --color-foreground: oklch(0.21 0.012 260);
   --color-card: oklch(1 0 0);
-  --color-card-foreground: oklch(0.22 0.01 260);
-  --color-muted: oklch(0.96 0.003 260);
-  --color-muted-foreground: oklch(0.52 0.012 260);
-  --color-accent: oklch(0.96 0.004 260);
-  --color-accent-foreground: oklch(0.22 0.01 260);
+  --color-card-foreground: oklch(0.21 0.012 260);
+  --color-muted: oklch(0.96 0.004 260);
+  --color-muted-foreground: oklch(0.5 0.014 260);
+  --color-accent: oklch(0.955 0.006 265);
+  --color-accent-foreground: oklch(0.21 0.012 260);
   --color-secondary: oklch(0.965 0.003 260);
   --color-secondary-foreground: oklch(0.28 0.01 260);
-  --color-border: oklch(0.91 0.004 260);
-  --color-input: oklch(0.91 0.004 260);
-  --color-ring: oklch(0.55 0.18 275);
-  --color-brand: oklch(0.55 0.18 275);
+  --color-border: oklch(0.905 0.005 260);
+  --color-input: oklch(0.905 0.005 260);
+  --color-ring: oklch(0.54 0.19 278);
+  --color-brand: oklch(0.54 0.19 278);
+  --color-brand-2: oklch(0.62 0.14 215);
   --color-brand-fg: oklch(0.99 0 0);
-  --color-destructive: oklch(0.58 0.2 25);
-  --color-success: oklch(0.6 0.15 150);
-  --shadow-card: 0 1px 2px oklch(0 0 0 / 4%), 0 4px 16px oklch(0 0 0 / 4%);
+  --color-destructive: oklch(0.56 0.2 25);
+  --color-success: oklch(0.58 0.15 150);
+  --color-warning: oklch(0.62 0.14 75);
+  --shadow-card: 0 1px 2px oklch(0.2 0.05 278 / 5%), 0 4px 16px oklch(0.2 0.05 278 / 5%);
+  --shadow-pop: 0 4px 12px oklch(0 0 0 / 8%), 0 16px 48px oklch(0.2 0.05 278 / 14%);
+  --glow: oklch(0.54 0.19 278 / 7%);
 
   /* syntax highlighting (highlight.js), tuned to the palette */
   --hl-comment: oklch(0.55 0.02 260);
@@ -58,24 +62,28 @@
 
 /* Dark */
 .dark {
-  --color-background: oklch(0.17 0.006 260);
-  --color-foreground: oklch(0.96 0.003 260);
-  --color-card: oklch(0.21 0.007 260);
-  --color-card-foreground: oklch(0.96 0.003 260);
-  --color-muted: oklch(0.25 0.008 260);
-  --color-muted-foreground: oklch(0.68 0.012 260);
-  --color-accent: oklch(0.27 0.01 260);
-  --color-accent-foreground: oklch(0.96 0.003 260);
-  --color-secondary: oklch(0.25 0.008 260);
+  --color-background: oklch(0.165 0.008 265);
+  --color-foreground: oklch(0.96 0.004 260);
+  --color-card: oklch(0.205 0.009 265);
+  --color-card-foreground: oklch(0.96 0.004 260);
+  --color-muted: oklch(0.245 0.01 265);
+  --color-muted-foreground: oklch(0.68 0.014 260);
+  --color-accent: oklch(0.265 0.014 268);
+  --color-accent-foreground: oklch(0.96 0.004 260);
+  --color-secondary: oklch(0.245 0.01 265);
   --color-secondary-foreground: oklch(0.92 0.004 260);
-  --color-border: oklch(0.3 0.01 260);
-  --color-input: oklch(0.3 0.01 260);
-  --color-ring: oklch(0.7 0.16 275);
-  --color-brand: oklch(0.7 0.16 275);
-  --color-brand-fg: oklch(0.17 0.006 260);
+  --color-border: oklch(0.295 0.012 265);
+  --color-input: oklch(0.295 0.012 265);
+  --color-ring: oklch(0.71 0.16 278);
+  --color-brand: oklch(0.71 0.16 278);
+  --color-brand-2: oklch(0.75 0.12 215);
+  --color-brand-fg: oklch(0.165 0.008 265);
   --color-destructive: oklch(0.66 0.19 25);
   --color-success: oklch(0.72 0.15 155);
-  --shadow-card: 0 1px 2px oklch(0 0 0 / 20%), 0 8px 24px oklch(0 0 0 / 24%);
+  --color-warning: oklch(0.78 0.13 80);
+  --shadow-card: 0 1px 2px oklch(0 0 0 / 24%), 0 8px 24px oklch(0 0 0 / 28%);
+  --shadow-pop: 0 4px 16px oklch(0 0 0 / 35%), 0 24px 64px oklch(0 0 0 / 45%);
+  --glow: oklch(0.71 0.16 278 / 6%);
 
   --hl-comment: oklch(0.62 0.02 260);
   --hl-keyword: oklch(0.75 0.15 300);
@@ -100,9 +108,11 @@
   --color-input: var(--color-input);
   --color-ring: var(--color-ring);
   --color-brand: var(--color-brand);
+  --color-brand-2: var(--color-brand-2);
   --color-brand-fg: var(--color-brand-fg);
   --color-destructive: var(--color-destructive);
   --color-success: var(--color-success);
+  --color-warning: var(--color-warning);
 }
 
 @layer base {
@@ -117,23 +127,38 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    transition: background-color 0.2s ease, color 0.2s ease;
+    transition: background-color 0.25s ease, color 0.25s ease;
   }
-  ::selection { background-color: oklch(0.55 0.18 275 / 20%); }
+  /* ambient brand glow at the top of the app — subtle, both themes */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: -20% -10% auto -10%;
+    height: 60vh;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(600px 320px at 70% 0%, var(--glow), transparent 70%),
+      radial-gradient(500px 280px at 20% 5%, color-mix(in oklch, var(--color-brand-2) 5%, transparent), transparent 70%);
+  }
+  #root { position: relative; z-index: 1; }
+  ::selection { background-color: color-mix(in oklch, var(--color-brand) 22%, transparent); }
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
   ::-webkit-scrollbar-thumb:hover { background: var(--color-muted-foreground); background-clip: content-box; }
   ::-webkit-scrollbar-track { background: transparent; }
+  :focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; border-radius: 4px; }
 }
 
 @utility text-gradient {
-  background: linear-gradient(120deg, var(--color-brand), oklch(0.65 0.16 210));
+  background: linear-gradient(115deg, var(--color-brand), var(--color-brand-2));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
 @utility card-shadow { box-shadow: var(--shadow-card); }
+@utility pop-shadow { box-shadow: var(--shadow-pop); }
 
 @utility shimmer-text {
   background: linear-gradient(100deg, var(--color-muted-foreground) 30%, var(--color-foreground) 50%, var(--color-muted-foreground) 70%);
@@ -142,6 +167,22 @@
   background-clip: text;
   color: transparent;
   animation: shimmer 2s linear infinite;
+}
+
+/* skeleton block with a moving highlight sweep (richer than a plain pulse) */
+@utility skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--color-muted);
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  animation: sweep 1.6s ease-in-out infinite;
+  background: linear-gradient(90deg, transparent, color-mix(in oklch, var(--color-foreground) 6%, transparent), transparent);
 }
 
 /* markdown answer body (GFM via react-markdown) */
@@ -168,7 +209,7 @@
 .prose-chat hr { margin: 1.25em 0; border: 0; border-top: 1px solid var(--color-border); }
 .prose-chat a { color: var(--color-brand); text-decoration: underline; text-underline-offset: 2px; }
 .prose-chat a:hover { opacity: 0.85; }
-.prose-chat code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.9em; }
+.prose-chat code { font-family: var(--font-mono); font-size: 0.875em; }
 .prose-chat :not(pre) > code { background: var(--color-muted); padding: 0.1em 0.35em; border-radius: 4px; }
 .prose-chat pre code { background: transparent; padding: 0; font-size: 1em; }
 .prose-chat table { width: 100%; border-collapse: collapse; font-size: 0.925em; }
@@ -209,5 +250,6 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
   .shimmer-text { animation: none; color: var(--color-foreground); }
+  .skeleton::after { animation: none; }
   .streaming .prose-chat > :last-child::after { animation: none; opacity: 1; }
 }

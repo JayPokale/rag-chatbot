@@ -54,6 +54,50 @@ def _site_filter(allowlist: list[str]) -> str:
     return " (" + " OR ".join(f"site:{d}" for d in allowlist) + ")"
 
 
+# Open-web mode: hosts that never carry a citable GST answer (video/social/Q&A chatter)
+# and DDG's own redirect hosts. Everything else on the open web is fair game — the answer
+# ships under an explicit "from the internet / unofficial" banner either way.
+_OPEN_WEB_SKIP = [
+    "duckduckgo.com", "youtube.com", "facebook.com", "instagram.com",
+    "x.com", "twitter.com", "pinterest.com", "linkedin.com", "quora.com", "reddit.com",
+]
+
+
+def _skippable(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    if not host or urlparse(url).scheme not in ("http", "https"):
+        return True
+    return any(host == d or host.endswith("." + d) for d in _OPEN_WEB_SKIP)
+
+
+def _search_open(query: str, limit: int = 3) -> list[str]:
+    """Top open-web candidate URLs for the query (no site: filter), junk hosts skipped.
+    Same DDG endpoints and resilience as _search; returns [] when both are down."""
+    import httpx
+
+    for endpoint in _DDG_ENDPOINTS:
+        try:
+            r = httpx.post(
+                endpoint, data={"q": query.strip()}, headers={"User-Agent": _UA},
+                timeout=_TIMEOUT, follow_redirects=True,
+            )
+            r.raise_for_status()
+        except Exception as e:
+            log.debug("DDG endpoint %s failed: %s", endpoint, e)
+            continue
+        urls: list[str] = []
+        for href in _ANCHOR.findall(r.text):
+            url = _unwrap(href)
+            if _skippable(url) or url in urls:
+                continue
+            urls.append(url)
+            if len(urls) >= limit:
+                break
+        if urls:
+            return urls
+    return []
+
+
 def _search(query: str, allowlist: list[str]) -> Optional[str]:
     """Return the first official-domain result URL for the query, or None. Tries each DDG
     endpoint in turn (the HTML one throttles; the lite one is a separate bucket)."""
@@ -114,19 +158,31 @@ def _fetch_text(url: str) -> tuple[str, str]:
 
 
 def default_web_provider(query: str, allowlist: list[str]) -> Optional[WebResult]:
-    """Search official GST domains, fetch the top hit, return its text. None on any
-    failure (offline, timeout, no official result, empty page) so the caller falls
-    back to general knowledge."""
+    """Search the web, fetch the top hit, return its text. An ALLOWLIST scopes the search
+    to official GST domains and re-checks the fetched URL (Tier-2). An EMPTY allowlist is
+    open-web mode (Tier-2.5): the top few junk-filtered results are tried in order and the
+    first page with real text wins. None on any failure (offline, timeout, no result,
+    empty page) so the caller degrades to the next tier."""
     try:
-        url = _search(query, allowlist)
-        if not url:
-            return None
-        text, final_url = _fetch_text(url)
-        if not text.strip():
-            return None
-        if not is_official(final_url):             # a redirect could leave the allowlist
-            return None
-        return WebResult(text=text, url=final_url, fetched_at=date.today().isoformat())
+        if allowlist:
+            url = _search(query, allowlist)
+            if not url:
+                return None
+            text, final_url = _fetch_text(url)
+            if not text.strip():
+                return None
+            if not is_official(final_url):         # a redirect could leave the allowlist
+                return None
+            return WebResult(text=text, url=final_url, fetched_at=date.today().isoformat())
+        for url in _search_open(query):
+            try:
+                text, final_url = _fetch_text(url)
+            except Exception as e:                  # one dead page must not kill the tier
+                log.debug("open-web fetch %s failed: %s", url, e)
+                continue
+            if text.strip() and not _skippable(final_url):
+                return WebResult(text=text, url=final_url, fetched_at=date.today().isoformat())
+        return None
     except Exception as e:                          # network/parse error -> degrade, never raise
         log.warning("default web provider failed (%s); skipping web tier", e)
         return None
