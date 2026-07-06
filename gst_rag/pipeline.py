@@ -730,16 +730,20 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
     verifier outcome, citations and any grounding warning. Non-streamed routes
     (cache / rate / abstain) emit meta + final with no token events.
     """
+    import time as _t
     import uuid
     s = get_settings()
     query_id = str(uuid.uuid4())
-    t0 = __import__("time").perf_counter
+    _t0 = _t.perf_counter()
 
     from .llm.client import set_thinking
     set_thinking(thinking)   # extended reasoning for this streamed query (contextvar)
 
     def _status(stage: str, label: str, **extra) -> dict:
-        ev: dict = {"type": "status", "stage": stage, "label": label}
+        # t_ms = elapsed since request start; makes slow stages visible in the SSE
+        # stream itself (agents / curl can diff consecutive events to find the hog).
+        ev: dict = {"type": "status", "stage": stage, "label": label,
+                    "t_ms": int((_t.perf_counter() - _t0) * 1000)}
         ev.update(extra)
         return ev
 

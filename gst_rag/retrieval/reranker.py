@@ -95,11 +95,12 @@ def _ref_level(chunk, secs: set[str], rules: set[str], act: str = "") -> int:
 def _model():
     # sentence-transformers CrossEncoder: fast tokenizer, robust across
     # transformers versions (FlagReranker's slow-tokenizer path breaks on 5.x).
-    # Default to CPU: on a small GPU the bge-m3 embedder already holds most VRAM,
-    # so loading this 568M cross-encoder on CUDA risks OOM. CPU cross-encode is the
-    # dominant query latency, so keep max_length short — legal chunks are short
-    # (<=480 tok) and the first ~256 tokens decide relevance; 512->256 ~halves it.
-    # Override device with RERANK_DEVICE=cuda, length with RERANK_MAX_LENGTH.
+    # Device: AUTO by default — CUDA when available (CPU cross-encode is the dominant
+    # query latency; on an H100 the GPU cuts the rerank stage from tens of seconds to
+    # sub-second), CPU otherwise, and CPU is ALWAYS the fallback when the CUDA load
+    # fails (small/full GPUs OOM — e.g. a 5.6GB laptop card or a co-tenant LLM holding
+    # the H100). Force with RERANK_DEVICE=cpu|cuda; length with RERANK_MAX_LENGTH
+    # (legal chunks are short, first ~256 tokens decide relevance).
     import os
 
     try:
@@ -110,7 +111,13 @@ def _model():
         return None
     model_name = get_settings().rerank_model
     maxlen = int(os.getenv("RERANK_MAX_LENGTH", "200"))
-    device = os.getenv("RERANK_DEVICE", "cpu")
+    device = os.getenv("RERANK_DEVICE", "").strip()
+    if not device:
+        try:
+            import torch
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        except Exception:
+            device = "cpu"
     # Try the configured device, then fall back to CPU. A silent None here (the old
     # behavior) collapses the pipeline to raw fusion order with NO section boost — the
     # quality cliff that hid behind a bare `except`. On this 5.6GB GPU a second process

@@ -44,18 +44,26 @@ class Embedder:
                 device = "cuda:0" if torch.cuda.is_available() else "cpu"
             except Exception:
                 device = "cpu"
-        use_fp16 = device != "cpu"     # fp16 on CPU is unsupported/slow
-        try:
-            from FlagEmbedding import BGEM3FlagModel  # type: ignore
+        # CPU is ALWAYS the fallback before the hash stub (owner rule): a full GPU
+        # (e.g. a co-tenant LLM holding 89 GB of the H100) must degrade to a REAL
+        # model on CPU, never to garbage hash vectors.
+        for dev in [device] + (["cpu"] if device != "cpu" else []):
+            use_fp16 = dev != "cpu"    # fp16 on CPU is unsupported/slow
+            try:
+                from FlagEmbedding import BGEM3FlagModel  # type: ignore
 
-            self._model = BGEM3FlagModel(self.model_name, use_fp16=use_fp16, devices=device)
-            self._real = True
-            log.info(
-                "loaded real embedder %s (device=%s, fp16=%s, batch=%d, max_length=%d)",
-                self.model_name, device, use_fp16, self._batch, self._maxlen,
-            )
-        except Exception as e:  # pragma: no cover - depends on env
-            log.warning("embedder fallback (hash) — %s not available: %s", self.model_name, e)
+                self._model = BGEM3FlagModel(self.model_name, use_fp16=use_fp16, devices=dev)
+                self._real = True
+                log.info(
+                    "loaded real embedder %s (device=%s, fp16=%s, batch=%d, max_length=%d)",
+                    self.model_name, dev, use_fp16, self._batch, self._maxlen,
+                )
+                break
+            except Exception as e:  # pragma: no cover - depends on env
+                log.warning("embedder load failed on %s: %s%s", dev, e,
+                            "; retrying on cpu" if dev != "cpu" else "")
+        if not self._real:  # pragma: no cover - depends on env
+            log.warning("embedder fallback (hash) — %s not available on any device", self.model_name)
 
     # --- public ---
     def encode_dense(self, texts: list[str]) -> list[list[float]]:

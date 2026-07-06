@@ -536,7 +536,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 _COOKIE = "gst_session"
 # expensive / data routes that must never be hit unauthenticated (API -> 401 JSON)
-_API_PREFIXES = ("/query", "/document", "/section", "/metrics", "/feedback", "/trace")
+_API_PREFIXES = ("/query", "/document", "/section", "/metrics", "/feedback", "/trace", "/api")
 # always reachable without login
 _OPEN_PATHS = {"/login", "/logout", "/health", "/favicon.ico"}
 
@@ -561,7 +561,17 @@ def _expected_token() -> str:
 def _is_authed(request: Request) -> bool:
     if not _auth_enabled():
         return True
-    return _hmac.compare_digest(request.cookies.get(_COOKIE, ""), _expected_token())
+    if _hmac.compare_digest(request.cookies.get(_COOKIE, ""), _expected_token()):
+        return True
+    # Programmatic access for test harnesses / AI agents: a static key in the
+    # X-API-Key HEADER (never a URL param — URLs land in access logs) matching the
+    # APP_API_KEY env. Auth stays cookie-only until that env is explicitly set.
+    api_key = _os.getenv("APP_API_KEY", "")
+    if api_key:
+        supplied = request.headers.get("x-api-key", "")
+        if supplied and _hmac.compare_digest(supplied, api_key):
+            return True
+    return False
 
 
 @app.middleware("http")

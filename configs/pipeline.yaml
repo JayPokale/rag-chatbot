@@ -183,9 +183,11 @@ cache:
 
 generation:
   temperature: 0.1
-  # blend_mode: OFF (RC-2). Weaving model-knowledge prose into the cited answer violates
-  # the corpus-only grounding contract; generation now uses the strict context-only system.
-  blend_mode: false
+  # blend_mode: ON (owner reversal 2026-07-06, supersedes RC-2): answers weave the model's
+  # general GST understanding around the cited context to fill gaps — written as ordinary
+  # prose, never labelled. Specifics (sections/rates/dates/thresholds) must still come
+  # from the CONTEXT with [n] markers (see SYSTEM_GROUNDED_BLEND).
+  blend_mode: true
   # general_supplement: OFF (RC-2). No model-knowledge notes appended to grounded answers.
   general_supplement: false
   supplement_temperature: 0.3
