@@ -27,7 +27,9 @@ log = get_logger("orchestration.providers")
 # we fall back to the lighter `lite` endpoint (different throttle bucket) for resilience.
 _DDG_ENDPOINTS = ["https://html.duckduckgo.com/html/", "https://lite.duckduckgo.com/lite/"]
 _UA = "Mozilla/5.0 (compatible; GST-RAG/1.0; +official-source-lookup)"
-_TIMEOUT = 8.0
+# 5s, not 8: two DDG endpoints + page fetches stack, and the whole web tier runs inside
+# the orchestrator's wall-clock budget — a blocked search engine must fail fast.
+_TIMEOUT = 5.0
 _MAX_TEXT = 3000
 
 # DDG result anchors. The HTML endpoint uses class="result__a"; the lite endpoint uses
@@ -70,7 +72,7 @@ def _skippable(url: str) -> bool:
     return any(host == d or host.endswith("." + d) for d in _OPEN_WEB_SKIP)
 
 
-def _search_open(query: str, limit: int = 3) -> list[str]:
+def _search_open(query: str, limit: int = 2) -> list[str]:
     """Top open-web candidate URLs for the query (no site: filter), junk hosts skipped.
     Same DDG endpoints and resilience as _search; returns [] when both are down."""
     import httpx

@@ -28,6 +28,13 @@ _ROUTE_STATUS = {
     "multi_hop":  "Connecting multiple provisions",
 }
 
+# Trail label for whichever fallback tier ended up answering.
+_FALLBACK_STATUS = {
+    "web":      "Found it on an official GST source",
+    "internet": "Found it on the internet — unofficial source",
+    "general":  "Answering from general GST knowledge…",
+}
+
 # Short, human provision labels for the live activity trail (no LLM, no I/O).
 import re as _re
 _SEC_PATH = _re.compile(r"\b(?:Section|Sec\.?)\s*([0-9]+[A-Za-z()0-9]*)", _re.I)
@@ -230,16 +237,18 @@ def _verify_maybe(text: str, ctx: str, confidence: float) -> dict:
     = always use the LLM verifier."""
     if _is_stub(text):
         return {"ok": True, "method": "skipped-stub", "unsupported": []}
-    thr = get_settings().p("verifier", "skip_above_confidence", default=0.85)
-    if thr and confidence >= thr:
-        # 4.4: local NLI instead of a blind pass — zero API cost
-        from .llm.nli import nli_verify
-        vr = nli_verify(text, ctx)
-        if vr["method"] == "skipped-no-nli":
-            # NLI model absent — preserve old behavior exactly
-            return {"ok": True, "method": "skipped-high-confidence", "unsupported": []}
-        return vr
-    return verify(text, ctx)
+    # Verification is LOCAL-ONLY now (2026-07-06): use the NLI model (DeBERTa), never a
+    # second LLM generation. On a single shared vLLM that extra verify() call doubled
+    # per-query latency (the "working on response…" hang), and its result is no longer
+    # shown to the user — only logged. NLI gives the same signal for free. Set
+    # verifier.llm_verify: true to restore the old LLM verifier pass.
+    if get_settings().p("verifier", "llm_verify", default=False):
+        return verify(text, ctx)
+    from .llm.nli import nli_verify
+    vr = nli_verify(text, ctx)
+    if vr["method"] == "skipped-no-nli":
+        return {"ok": True, "method": "skipped-no-nli", "unsupported": []}
+    return vr
 
 
 
@@ -488,6 +497,18 @@ def _answer_query_impl(query: str, history: list[dict] | None = None) -> Answer:
             cached.route = "cache"
             audit(clean_query, {"route": "cache", "hit": True})
             return cached
+
+    # --- broad conceptual ("what is GST?") -> general tier directly. Umbrella
+    # questions have no statutory anchor; retrieval force-fits the charging sections
+    # (§9 levy trivia) instead of explaining the tax. Falls through to normal
+    # retrieval when the general LLM is unavailable. ---
+    from .query.router import is_broad_conceptual
+    if is_broad_conceptual(qa):
+        fb = _general_fallback_answer(clean_query, qa, "general", 0.6)
+        if fb is not None:
+            audit(clean_query, {"route": "general", "fallback": "broad_conceptual"})
+            _maybe_cache(fb, qa)
+            return fb
 
     # --- rate route: structured SQL, exact ---
     if r == Route.rate:
@@ -790,6 +811,20 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
             yield _final(cached)
             return
 
+    # --- broad conceptual ("what is GST?") -> general tier directly (see the
+    # non-stream path for the rationale). ---
+    from .query.router import is_broad_conceptual
+    if is_broad_conceptual(qa):
+        yield _status("general", "Broad question — answering from general GST knowledge…")
+        fb = _general_fallback_answer(clean_query, qa, "general", 0.6)
+        if fb is not None:
+            yield {"type": "meta", "route": fb.route, "confidence": fb.confidence,
+                   "abstained": False}
+            audit(clean_query, {"route": "general", "fallback": "broad_conceptual"})
+            _maybe_cache(fb, qa)
+            yield _final(fb)
+            return
+
     # --- rate route: structured, no token stream ---
     if r == Route.rate:
         from .rates import answer_rate_query
@@ -860,14 +895,17 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
     as_of = str(qa.as_of) if qa.as_of else None
 
     if not hits or should_abstain(confidence, reference_dominated=reference_dominated(hits)):
-        # assistant fallback for general/conceptual questions before a hard abstain
+        # assistant fallback for general/conceptual questions before a hard abstain.
+        # Announce it FIRST — the chain (official web -> open internet -> general) can
+        # take a while, and the trail should say why nothing is streaming yet.
+        yield _status("fallback", "Not in the documents — checking official sources and the internet…")
         fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits,
                                     computed=computed_note)
         if fb is not None:
-            yield {"type": "meta", "route": "general", "confidence": confidence,
+            yield {"type": "meta", "route": fb.route, "confidence": fb.confidence,
                    "abstained": False}
-            yield _status("general", "Answering from general GST knowledge…")
-            audit(clean_query, {"route": "general", "confidence": confidence,
+            yield _status("general", _FALLBACK_STATUS.get(fb.route, "Answering from general GST knowledge…"))
+            audit(clean_query, {"route": fb.route, "confidence": fb.confidence,
                           "fallback": "low_confidence"})
             yield _final(fb)
             return

@@ -108,6 +108,10 @@ orchestration:
                             #   import, so a recency/fact query that retrieval can't answer is
                             #   looked up on official GST domains BEFORE the general fallback.
                             #   Set GST_WEB_PROVIDER=off (or web_enabled:false) to disable.
+  web_budget_s: 20          # combined wall-clock budget (seconds) for the web tiers on one
+                            #   query. On hosts where the search engine is slow/blocked
+                            #   (datacenter IPs), stacked timeouts must not add a silent
+                            #   minute before the general tier answers.
   internet_fallback_enabled: true   # Tier-2.5 open-web fallback. When the corpus misses AND the
                             #   official domains have nothing, search the open internet (junk
                             #   hosts filtered) before answering from model memory. Answers are

@@ -343,19 +343,51 @@ def query_stream(body: QueryIn) -> StreamingResponse:
     t0 = _time.perf_counter()
 
     def _events():
-        try:
-            for ev in answer_query_stream(body.query, hist, thinking=body.thinking):
-                # 2.3: record the SLO on the final event so /metrics sees streaming
-                # traffic (the endpoint real users hit) — not just the /query route.
-                if ev.get("type") == "final":
-                    ans = ev.get("answer") or {}
-                    record(ans.get("route", "unknown"),
-                           (_time.perf_counter() - t0) * 1000,
-                           bool(ans.get("abstained")),
-                           (ans.get("text") or "").lstrip().startswith("[STUB"))
-                yield f"data: {json.dumps(ev)}\n\n"
-        except Exception as e:  # pragma: no cover
-            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+        # The pipeline has legitimately silent stretches (big-index retrieval, the
+        # official-web -> internet -> general fallback chain, LLM queueing) that can
+        # exceed proxy/tunnel idle timeouts — cloudflared then kills the request with
+        # "context canceled" and the user sees an eternal spinner. Run the pipeline in
+        # a worker thread and emit an SSE comment (": ping") whenever no real event
+        # arrives within HEARTBEAT_S, so bytes keep flowing. Comments are invisible to
+        # every SSE parser, including our own frontend.
+        import queue
+        import threading
+
+        HEARTBEAT_S = 10.0
+        q: "queue.Queue[object]" = queue.Queue()
+        _DONE = object()
+
+        def _run() -> None:
+            try:
+                for ev in answer_query_stream(body.query, hist, thinking=body.thinking):
+                    q.put(ev)
+            except Exception as e:  # pragma: no cover
+                q.put({"type": "error", "message": str(e)})
+            finally:
+                q.put(_DONE)
+
+        # daemon: if the client disconnects mid-answer the response generator is
+        # dropped, but the pipeline thread finishes its in-flight work harmlessly.
+        threading.Thread(target=_run, daemon=True).start()
+
+        while True:
+            try:
+                ev = q.get(timeout=HEARTBEAT_S)
+            except queue.Empty:
+                yield ": ping\n\n"
+                continue
+            if ev is _DONE:
+                break
+            assert isinstance(ev, dict)
+            # 2.3: record the SLO on the final event so /metrics sees streaming
+            # traffic (the endpoint real users hit) — not just the /query route.
+            if ev.get("type") == "final":
+                ans = ev.get("answer") or {}
+                record(ans.get("route", "unknown"),
+                       (_time.perf_counter() - t0) * 1000,
+                       bool(ans.get("abstained")),
+                       (ans.get("text") or "").lstrip().startswith("[STUB"))
+            yield f"data: {json.dumps(ev)}\n\n"
 
     return StreamingResponse(
         _events(),

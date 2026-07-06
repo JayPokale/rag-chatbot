@@ -151,7 +151,18 @@ def orchestrate_fallback(
     the pipeline's existing general fallback, injected to avoid an import cycle. `hits`
     (1.1) are the low-confidence retrieved chunks, forwarded so the general tier can
     answer open-book instead of purely from memory. With both web tools off (the code
-    default), this is exactly `general_fn`."""
+    default), this is exactly `general_fn`.
+
+    The web tiers share a WALL-CLOCK BUDGET (`orchestration.web_budget_s`): on hosts
+    where the search engine is slow/blocked (datacenter IPs), stacked timeouts once
+    added a silent minute+ before the general tier — the tunnel canceled the request
+    first. When the official tier exhausts the budget, the internet tier is skipped."""
+    import time
+
+    from ..config import get_settings
+
+    budget = float(get_settings().p("orchestration", "web_budget_s", default=20.0))
+    t0 = time.monotonic()
     if should_try_web(qa):
         if web_enabled():
             wr = search_official(query)
@@ -160,9 +171,12 @@ def orchestrate_fallback(
                 if ans is not None:                 # page didn't answer -> next tier
                     return ans
         if internet_fallback_enabled():
-            wr = search_internet(query)
-            if wr is not None:
-                ans = _answer_from_internet(query, qa, wr, confidence)
-                if ans is not None:
-                    return ans
+            if time.monotonic() - t0 < budget:
+                wr = search_internet(query)
+                if wr is not None:
+                    ans = _answer_from_internet(query, qa, wr, confidence)
+                    if ans is not None:
+                        return ans
+            else:
+                log.info("web budget (%.0fs) spent on the official tier; skipping internet tier", budget)
     return general_fn(query, qa, route_name, confidence, hits=hits)

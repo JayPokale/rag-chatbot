@@ -98,3 +98,29 @@ def route(qa: QueryAnalysis) -> Route:
     if _PROC_HINTS.search(q) and not named:
         return Route.procedural
     return Route.provision
+
+
+# Broad "explain the tax to me" questions ("what is GST?", "how does GST work?") have
+# no statutory anchor — retrieval force-fits the charging/levy sections (§9) and the
+# answer reads like trivia instead of an explanation. The pipeline sends these straight
+# to the labelled general tier. Deliberately NARROW: only the umbrella tax terms;
+# "what is input tax credit" stays on retrieval (it has a statutory definition).
+_BROAD_CONCEPT = re.compile(
+    r"^(?:what(?:'s|\s+is)|explain|define|describe|meaning\s+of|tell\s+me\s+about|how\s+does)\s+"
+    r"(?:the\s+)?(?:india'?s\s+|indian\s+)?"
+    r"(?:gst|goods\s+and\s+services?\s+tax|cgst|sgst|igst|utgst)"
+    r"(?:\s+(?:tax|act|law|system|regime))?"
+    r"(?:\s+works?)?"
+    r"(?:\s+in\s+(?:simple|plain)\s+(?:terms|words|english))?"
+    r"\s*\??\s*$",
+    re.I,
+)
+
+
+def is_broad_conceptual(qa: QueryAnalysis) -> bool:
+    """True for umbrella what-is/explain questions about GST itself (no named
+    provision, no HSN) — the kind a conceptual overview answers better than statute
+    chunks ever will."""
+    if qa.sections or qa.rules or qa.hsn_codes:
+        return False
+    return bool(_BROAD_CONCEPT.match((qa.raw or "").strip()))

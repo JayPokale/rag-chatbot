@@ -18,10 +18,11 @@ class _QA:
 
 
 class _Cfg:
-    def __init__(self, web=False, internet=False, allow=None):
+    def __init__(self, web=False, internet=False, allow=None, budget=20.0):
         self.web = web
         self.internet = internet
         self.allow = allow or OFFICIAL_DOMAINS_DEFAULT
+        self.budget = budget
 
     def p(self, *keys, default=None):
         if keys == ("orchestration", "web_enabled"):
@@ -30,6 +31,8 @@ class _Cfg:
             return self.internet
         if keys == ("orchestration", "web_allowlist"):
             return self.allow
+        if keys == ("orchestration", "web_budget_s"):
+            return self.budget
         return default
 
 
@@ -200,6 +203,23 @@ def test_official_tier_still_wins_over_internet(monkeypatch):
     try:
         a = orchestrate_fallback("latest rate?", _QA("latest rate?"), "rate", 0.2, general_fn=_gen)
         assert a.route == "web" and "portal text" in a.text
+    finally:
+        set_provider(None)
+
+
+def test_internet_tier_skipped_when_web_budget_spent(monkeypatch):
+    # budget 0 = the official tier already ate the wall-clock allowance -> the open-web
+    # tier is skipped and the chain degrades straight to general (no more stacked
+    # network timeouts before the user finally gets an answer).
+    cfg = _Cfg(web=True, internet=True, budget=0.0)
+    monkeypatch.setattr("gst_rag.orchestration.web.get_settings", lambda: cfg)
+    monkeypatch.setattr("gst_rag.config.get_settings", lambda: cfg)
+    set_provider(lambda q, allow:
+                 None if allow else WebResult("blog", "https://taxguru.in/x", "t"))
+    try:
+        a = orchestrate_fallback("what is rule 14A", _QA("what is rule 14A"),
+                                 "provision", 0.2, general_fn=_gen)
+        assert a.route == "general"
     finally:
         set_provider(None)
 

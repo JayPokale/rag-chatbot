@@ -44,3 +44,25 @@ def test_genuine_rate_preserved():
 # Preserved: genuine multi_hop still routes multi_hop
 def test_genuine_multihop_preserved():
     assert _r("How does section 16 interact with Rule 42 for input tax credit?") == "multi_hop"
+
+
+# --- broad conceptual gate ("what is GST?" -> general tier, not §9 trivia) ---
+
+def test_broad_conceptual_matches_umbrella_questions():
+    from gst_rag.query.router import is_broad_conceptual
+    from gst_rag.query.understanding import understand
+    for q in ("What is GST?", "what is gst", "Explain GST", "How does GST work?",
+              "What is the Goods and Services Tax?", "explain gst in simple terms",
+              "What is IGST?"):
+        assert is_broad_conceptual(understand(q)), q
+
+
+def test_broad_conceptual_leaves_real_questions_alone():
+    from gst_rag.query.router import is_broad_conceptual
+    from gst_rag.query.understanding import understand
+    for q in ("What is input tax credit under Section 16?",
+              "What is the GST rate on cement?",
+              "What is GST liability for e-commerce operators?",
+              "what is reverse charge",
+              "How does GST apply to free samples?"):
+        assert not is_broad_conceptual(understand(q)), q
