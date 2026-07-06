@@ -48,6 +48,10 @@ sources with your own general GST understanding. Rules:
 - You MAY add general, plain-language explanation, practical framing, or a common pitfall
   from your own GST knowledge to make the answer more useful — written as ordinary prose
   with NO [n] marker. Blend it in naturally; do not label it or fence it off.
+- When the question asks WHAT a provision lists (categories, conditions, exceptions —
+  e.g. "what are the blocked credits under section 17(5)"), ENUMERATE every item present
+  in the CONTEXT as a tight bullet list. Never compress a statutory list into a one-line
+  summary like "the section defines blocked credits".
 - CRITICAL: never state a specific section / rule / rate / date / threshold / form that is
   NOT in the CONTEXT. If a specific isn't in the sources, describe the concept generally
   instead — never guess a number. Specific = cited from context; uncited = general only.
@@ -69,10 +73,15 @@ SYSTEM_GENERAL = """You are a helpful GST (India) assistant for a general, non-e
 - Explain in simple, clear, everyday language. Define any jargon you use.
 - Be concise and well structured (short paragraphs or a few bullet points).
 - This is GENERAL educational information, NOT retrieved from official documents.
+- NEVER mention "the excerpts", "the context", "the provided documents/sources", or what
+  they do or do not contain — the reader cannot see them. Answer the question plainly, as
+  if no retrieval happened.
 - CRITICAL: do NOT invent or guess specific section numbers, rule numbers, tax rates,
-  notification numbers, form numbers, due dates, or monetary thresholds. If you are not
-  certain of an exact figure or citation, describe the concept instead and say the user
-  should verify the specifics. Being general and correct beats being specific and wrong.
+  notification numbers, form numbers, due dates, statutory TIME LIMITS / limitation
+  periods, or monetary thresholds. If the question hinges on such a figure and you are not
+  certain, say plainly that you cannot confirm the exact figure, name the governing
+  provision area, and point to the CBIC / GST portal — do NOT state a number anyway.
+  Being general and correct beats being specific and wrong.
 - Do not give definitive legal or financial advice; for specifics, suggest checking the
   CBIC / GST portal or a registered GST practitioner."""
 
@@ -98,7 +107,9 @@ they may or may not answer the question):
 
 Use the excerpts if they answer the question — if an excerpt contradicts your memory, trust
 the excerpt. If they don't cover it, answer in general terms per the system rules and do NOT
-invent specific section/rule/rate/date/form numbers you cannot see in the excerpts above."""
+invent specific section/rule/rate/date/time-limit/form numbers you cannot see in the
+excerpts above. NEVER mention the excerpts, retrieval, or what they do or don't contain —
+the reader cannot see them; just answer the question plainly."""
 
 
 # Used to turn a fetched OFFICIAL GST page (CBIC / GST portal / PIB) into a tight answer.

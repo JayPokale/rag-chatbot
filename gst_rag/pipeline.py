@@ -131,6 +131,40 @@ _SUPPLEMENT_HEADER = (
 )
 
 
+# Statutory duration claims ("within 5 years", "3 months prior") in a GENERAL-tier
+# answer to a PROVISION-SPECIFIC question. The general LLM guessing a limitation
+# period is the worst hallucination class we shipped ("SCN u/s 73 → 5 years", actual:
+# order within 3 years, notice 3 months before that). If the asserted duration appears
+# in neither the question nor the retrieved excerpts, it is a guess — abstain instead
+# (owner directive 2026-07-06: "abstain instead of guessing").
+_DURATION = _re.compile(r"\b(\d+)\s*(year|month|day)s?\b", _re.I)
+
+
+_NUM_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+              "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+              "twelve": "12", "eighteen": "18", "twenty-four": "24", "thirty": "30"}
+
+
+def _durations(text: str) -> set:
+    """(number, unit) duration claims in `text`, with spelled-out numbers the statute
+    uses ("three years", "six months") normalised to digits."""
+    low = (text or "").lower()
+    for w, d in _NUM_WORDS.items():
+        low = low.replace(w + " ", d + " ")
+    return {(m.group(1), m.group(2).lower()) for m in _DURATION.finditer(low)}
+
+
+def _unsupported_durations(body: str, query: str, hits) -> bool:
+    """True when the general answer asserts a duration found in neither the question
+    nor any retrieved chunk text — i.e. a fabricated statutory time limit."""
+    claims = _durations(body)
+    if not claims:
+        return False
+    supported = _durations((query or "") + " " + " ".join(
+        (h.chunk.text or "") for h in (hits or [])))
+    return bool(claims - supported)
+
+
 def _general_fallback_answer(query: str, qa, route_name: str, confidence: float,
                              hits=None, computed=None):
     """Assistant-style fallback for when grounded retrieval can't answer — the bot
@@ -156,6 +190,15 @@ def _general_fallback_answer(query: str, qa, route_name: str, confidence: float,
         return None
     if _is_stub(body) or not body.strip():
         return None  # no live LLM -> a stub general answer is useless; abstain instead
+    # Guardrail: a provision-specific question ("time limit u/s 73") that reached the
+    # general tier must not ship a GUESSED statutory duration. If the body asserts a
+    # duration that appears in neither the question nor the excerpts, abstain — an
+    # honest "could not find" beats a confident wrong limitation period.
+    if ((getattr(qa, "sections", None) or getattr(qa, "rules", None))
+            and _unsupported_durations(body, query, hits)):
+        log.warning("general fallback asserted an unsupported statutory duration for a "
+                    "provision-specific question; abstaining instead")
+        return None
     return Answer(
         query=query, route="general", text=body.strip(),
         confidence=confidence, abstained=False,
@@ -309,13 +352,18 @@ def _append_definitions(hits: list, qa) -> list:
         return hits  # never break the pipeline on definition errors
 
 
-def _select_context_hits(hits: list) -> list:
+def _select_context_hits(hits: list, qa=None) -> list:
     """Tier-1 context trim: feed the answer only the most relevant chunks. Drops the
     low-relevance tail (chunks below `generation.context_min_rel` x the top rerank score)
     and caps the count at `generation.context_max_blocks`, so the answer isn't padded with
     tangential provisions and the model has fewer chunks to wrongly cite. §2 definition
     chunks (appended for context) are always kept; the top hit is always kept. Order is
-    preserved so the [n] markers the model sees match resolve_citations' indexing."""
+    preserved so the [n] markers the model sees match resolve_citations' indexing.
+
+    Chunks of a provision the query EXPLICITLY names are exempt from the relevance
+    floor: a subsection ask ("blocked credits u/s 17(5)") pins the exact-match chunk
+    at boost height, which puts every sibling clause under the relative floor and trims
+    the context back to one fragment — the enumeration the user asked for needs them."""
     s = get_settings()
     max_blocks = int(s.p("generation", "context_max_blocks", default=5))
     min_rel = float(s.p("generation", "context_min_rel", default=0.0))
@@ -324,7 +372,15 @@ def _select_context_hits(hits: list) -> list:
     if reg and min_rel > 0.0:
         top = max(float(h.score) for h in reg)
         floor = min_rel * top
-        reg = [h for h in reg if float(h.score) >= floor] or reg[:1]
+        try:
+            from .retrieval.core import _named_keys
+            from .graph import provision_key
+            named = _named_keys(qa)
+        except Exception:
+            named = set()
+        reg = [h for h in reg
+               if float(h.score) >= floor
+               or (named and provision_key(h.chunk) in named)] or reg[:1]
     return reg[:max_blocks] + defs
 
 
@@ -595,7 +651,7 @@ def _answer_query_impl(query: str, history: list[dict] | None = None) -> Answer:
     all_hits = hits  # keep the full pool for the insufficient-context retry (1.2)
     # Tier-1: trim to the most-relevant chunks BEFORE generate + cite (same list, so [n]
     # numbering stays consistent and the answer isn't padded with tangential provisions).
-    hits = _select_context_hits(hits)
+    hits = _select_context_hits(hits, qa)
 
     # --- generate ---
     _ts = t0()
@@ -929,7 +985,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
 
     # --- definition linking (6.B) ---
     hits = _append_definitions(hits, qa)
-    hits = _select_context_hits(hits)   # Tier-1 context trim (same list -> consistent [n])
+    hits = _select_context_hits(hits, qa)   # Tier-1 context trim (same list -> consistent [n])
 
     # --- generate (streamed draft) ---
     from .llm.generate import generate_answer_stream

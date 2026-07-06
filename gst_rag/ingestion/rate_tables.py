@@ -25,6 +25,14 @@ _HSN_HEADER_RE = re.compile(r"\bhsn|chapter|heading|tariff|sac\b", re.I)
 _DESC_HEADER_RE = re.compile(r"\bdescription|commodity|goods|services|name\b", re.I)
 _RATE_VAL_RE = re.compile(r"(\d+\.?\d*)\s*%?")
 _SCHEDULE_TRIGGER_RE = re.compile(r"\bSchedule\b|\bS\.\s*No\.\b|\bSerial\s+No\b", re.I)
+# "65% of the applicable rate" (leased-vehicle abatement, notif 37/38-2017) is a
+# percentage OF a rate, not a rate — ingesting it produced "EVs: 130% GST".
+_PCT_OF_RATE_RE = re.compile(
+    r"(?:%|per\s*cent\.?)\s*of\b|of\s+the\s+(?:applicable|aggregate|central|state|said)?\s*"
+    r"(?:tax\s+)?rate", re.I)
+# Highest real GST slab (40% demerit rate, 2025 rationalisation). Anything above is a
+# parse artifact (a "65% of rate" abatement, a serial number, a cess column bleed).
+_MAX_GST_RATE = 40.0
 
 
 def _is_rate_notification(meta: DocMeta) -> bool:
@@ -57,11 +65,14 @@ def _map_columns(headers: list[str]) -> dict[str, int]:
 def _parse_rate(val: str) -> Optional[float]:
     if not val:
         return None
-    m = _RATE_VAL_RE.search(str(val))
+    s = str(val)
+    if _PCT_OF_RATE_RE.search(s):
+        return None                      # "65% of the applicable rate" is not a rate
+    m = _RATE_VAL_RE.search(s)
     if m:
         try:
             r = float(m.group(1))
-            if 0 <= r <= 100:
+            if 0 <= r <= _MAX_GST_RATE:
                 return r
         except ValueError:
             pass
@@ -148,8 +159,10 @@ def _parse_table(table: list[list], meta: DocMeta) -> list:
             continue
         if not desc and not hsn:
             continue
-        # Split into CGST + SGST half-rates (assume IGST = full rate)
-        cgst = rate / 2 if rate <= 50 else rate
+        # Split into CGST + SGST half-rates (assume IGST = full rate). _parse_rate
+        # bounds rate to a real slab, so halving is always correct — the old
+        # "rate>50 → cgst=sgst=rate" branch is what turned a mis-parsed 65 into 130%.
+        cgst = rate / 2
         sgst = cgst
         igst = rate
         try:

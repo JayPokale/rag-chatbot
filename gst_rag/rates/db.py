@@ -57,6 +57,23 @@ CREATE INDEX IF NOT EXISTS idx_rates_tx_to ON gst_rates(tx_to);
 """
 
 
+# Highest real GST slab (40% demerit rate, 2025 rationalisation). A row above this is a
+# parse artifact — e.g. "65% of the applicable rate" (leased-vehicle abatement) ingested
+# as cgst=sgst=65 produced the "EVs: 130% GST" answer. Enforced at LOAD and PERSIST so a
+# poisoned rates_extracted.json self-cleans on restart without a re-ingest.
+_MAX_GST_RATE = 40.0
+
+
+def _sane(r: RateRow) -> bool:
+    total = (r.cgst or 0) + (r.sgst or 0)
+    igst = r.igst or 0
+    if igst > _MAX_GST_RATE or total > _MAX_GST_RATE:
+        return False
+    if r.cgst and r.igst and abs(total - igst) > 0.01:
+        return False                     # cgst+sgst must equal igst when both known
+    return True
+
+
 class RatesDB:
     def __init__(self) -> None:
         self._conn = None
@@ -91,7 +108,13 @@ class RatesDB:
         if _EXTRACTED_PATH.exists():
             try:
                 for r in json.loads(_EXTRACTED_PATH.read_text()):
-                    self._mem.append(RateRow(**r))
+                    row = RateRow(**r)
+                    if not _sane(row):
+                        log.warning("dropping insane extracted rate row (hsn=%s igst=%s "
+                                    "cgst=%s notif=%s)", row.hsn_code, row.igst, row.cgst,
+                                    row.notification_ref)
+                        continue
+                    self._mem.append(row)
                     loaded += 1
             except Exception as e:
                 log.warning("rates_extracted.json unreadable (%s); ignoring", e)
@@ -136,8 +159,14 @@ class RatesDB:
         """Merge document-extracted rate rows into data/rates_extracted.json (the
         cross-process, Postgres-optional store) AND the live in-memory table, with
         bitemporal supersede. Called by the ingestion pipeline. Returns rows written.
-        Rows with no notification reference are dropped — an answer must cite its source."""
+        Rows with no notification reference are dropped — an answer must cite its source.
+        Rows failing the slab sanity gate (_sane) are dropped too."""
         keep = [r for r in rows if (r.notification_ref or r.source_url)]
+        bad = [r for r in keep if not _sane(r)]
+        for r in bad:
+            log.warning("refusing to persist insane rate row (hsn=%s igst=%s cgst=%s "
+                        "notif=%s)", r.hsn_code, r.igst, r.cgst, r.notification_ref)
+        keep = [r for r in keep if _sane(r)]
         if not keep:
             return 0
         if self._conn is not None:

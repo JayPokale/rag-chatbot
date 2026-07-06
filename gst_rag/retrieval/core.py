@@ -18,21 +18,44 @@ from ..logging_utils import get_logger
 log = get_logger("retrieval.core")
 
 
-def _diversify(hits: list[RetrievalHit], max_per: int = 2, limit: int = 6) -> list[RetrievalHit]:
+def _diversify(hits: list[RetrievalHit], max_per: int = 2, limit: int = 6,
+               named_keys: set[str] | None = None) -> list[RetrievalHit]:
     """Cap hits per provision so a multi_hop answer spans every named provision rather
     than repeating the dominant one. `hits` must already be relevance-sorted; the first
-    (best) `max_per` of each provision are kept, in order, up to `limit`."""
+    (best) `max_per` of each provision are kept, in order, up to `limit`.
+
+    `named_keys`: provisions the user EXPLICITLY asked about get a relaxed cap (6) —
+    when the question is about §17(5)'s clause list, capping §17 at 3 chunks truncates
+    the enumeration the user asked for; diversity across provisions is the wrong
+    objective for the asked-for provision itself."""
     from ..graph import provision_key
 
     out, seen = [], {}
     for h in hits:
         k = provision_key(h.chunk)
-        if seen.get(k, 0) < max_per:
+        cap = max(max_per, 6) if (named_keys and k in named_keys) else max_per
+        if seen.get(k, 0) < cap:
             out.append(h)
             seen[k] = seen.get(k, 0) + 1
         if len(out) >= limit:
             break
     return out
+
+
+def _named_keys(qa) -> set[str]:
+    """Graph node keys for every provision the query names (CGST namespace)."""
+    if qa is None:
+        return set()
+    try:
+        from ..graph import canon_ref
+        secs = list(getattr(qa, "sections", []) or [])
+        rules = list(getattr(qa, "rules", []) or [])
+        keys = {canon_ref(f"section {s}") for s in secs}
+        keys |= {canon_ref(f"rule {r}") for r in rules}
+        # subsection keys ('s17(5)') have no node; the chunks live under the base key
+        return {(_SUBKEY.match(k).group(1) if _SUBKEY.match(k) else k) for k in keys}
+    except Exception:
+        return set()
 
 
 def _reference_preference(hits: list[RetrievalHit]) -> list[RetrievalHit]:
@@ -138,53 +161,44 @@ _DEFINITIONAL = re.compile(
     r"\b(what\s+is|what'?s|explain|meaning\s+of|tell\s+me\s+about|describe)\b", re.I)
 
 
-def _merge_named_provisions(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
-    """Prepend the chunks of any explicitly-named provision (graph fetch) that the
-    hybrid pool missed, so a section-named question can't lose its own provision to a
-    recall gap. Capped per node by the graph. Never raises — returns hits on any error."""
+def _merge_named_provisions(qa, hits: list[RetrievalHit]) -> tuple[list[RetrievalHit], int]:
+    """Prepend EVERY chunk of each explicitly-named provision (graph fetch) that the
+    hybrid pool missed, as rerank CANDIDATES — the cross-encoder decides final order.
+    Returns (hits, n_added); the caller widens the rerank candidate window by n_added
+    so the extras are scored WITHOUT displacing hybrid candidates (the earlier
+    measured-negative regression came from prepending into a FIXED window).
+
+    FULL coverage, not gap-only: the gap-only guard treated a provision as covered when
+    ANY of its chunks was in the pool — so "time limit for SCN u/s 73" retrieved §73(8)
+    (payment consequences), the guard said '§73 present', and the time-limit chunks
+    §73(2)/(10) never became candidates. Sections are small (4-35 chunks), so handing
+    the whole named provision to the cross-encoder is cheap and lets the right
+    subsection win on relevance."""
     secs = list(getattr(qa, "sections", []) or [])
     rules = list(getattr(qa, "rules", []) or [])
     if not (secs or rules):
-        return hits
+        return hits, 0
     try:
+        from ..config import get_settings
         from ..graph import canon_ref, get_graph
         from ..vectorstore import get_store
+        per_node = int(get_settings().p("retrieval", "named_provision_per_node", default=32))
         keys = [canon_ref(f"section {s}") for s in secs] + [canon_ref(f"rule {r}") for r in rules]
         have = {h.chunk.chunk_id for h in hits}
         graph = get_graph()
         store = get_store()
-        # GAP-ONLY fetch: add a named provision's chunks ONLY when that provision is
-        # ENTIRELY absent from the candidate pool (a true recall gap, e.g. §7 for "definition
-        # of supply"). If any chunk of the provision is already present, skip it — prepending
-        # its chapeau would just displace the already-retrieved relevant sub-clause (the
-        # measured-negative regression this avoids).
-        #
-        # EXCEPTION — definitional asks ("what is u/s 74"): there the chapeau IS the gold
-        # chunk, and the gap-only guard produced answers built from whatever marginal
-        # sub-clause the hybrid pool happened to hold (the Q4 'u/s74 → appellate fraud
-        # clause' miss). For those, fetch the chapeau as a rerank CANDIDATE even when the
-        # provision is already represented — the cross-encoder still decides final order.
-        definitional = bool(_DEFINITIONAL.search(getattr(qa, "raw", "") or ""))
         extra: list[RetrievalHit] = []
         for key in keys:
-            ids, sub = _graph_ids_for(graph, key)
-            if not ids:
-                continue
-            gap = not any(c in have for c in ids)
-            if gap:
-                new_ids = [c for c in ids if c not in have]
+            ids, sub = _graph_ids_for(graph, key, per_node=per_node)
+            new_ids = [c for c in ids if c not in have]
+            if new_ids:
                 extra.extend(_prefer_subsection(store, new_ids, sub))
-            elif definitional and not sub:
-                # chapeau only (first graph chunk), and only if not already in the pool
-                head = [c for c in ids[:1] if c not in have]
-                if head:
-                    extra.extend(store.get_by_ids(head))
         if not extra:
-            return hits
-        return extra + hits  # prepend -> inside the rerank candidate window
+            return hits, 0
+        return extra + hits, len(extra)
     except Exception as e:
         log.debug("named-provision fetch skipped: %s", e)
-        return hits
+        return hits, 0
 
 
 def _ensure_named_present(qa, hits: list[RetrievalHit]) -> list[RetrievalHit]:
@@ -268,15 +282,19 @@ def retrieve(
 
     if not deep:
         hits = hybrid_retrieve(query, flt)
-        # Guarantee a NAMED provision is in the candidate pool: "conditions under §16"
-        # must not miss §16's own chunk to a hybrid recall gap. Graph-fetch the named
-        # provisions and PREPEND (so they fall inside the rerank candidate window),
-        # then the cross-encoder + section boost decide final order. Mirrors the
-        # multi_hop named-fetch. No-op when nothing is named / graph is empty.
+        # Guarantee a NAMED provision is FULLY in the candidate pool: "time limit under
+        # §73" must not miss §73(2)/(10) because hybrid recall surfaced only §73(8).
+        # Graph-fetch every chunk of the named provisions, PREPEND them, and widen the
+        # rerank window by the same count (score everything, displace nothing) — the
+        # cross-encoder + section boost decide final order. No-op when nothing is
+        # named / graph is empty.
+        n_named = 0
         if qa is not None and cfg.p("retrieval", "named_provision_fetch", default=False):
-            hits = _merge_named_provisions(qa, hits)
+            hits, n_named = _merge_named_provisions(qa, hits)
         hits = colbert_rerank(rerank_q, hits)
-        ranked = _reference_preference(rerank(query, hits))
+        base_cand = int(cfg.p("retrieval", "rerank_candidates", default=12))
+        ranked = _reference_preference(
+            rerank(query, hits, candidates=base_cand + n_named))
         expanded = expand_to_parents(ranked)
 
         if cfg.p("retrieval", "diversify_standard", default=True):
@@ -285,7 +303,8 @@ def retrieve(
                 lam = float(cfg.p("retrieval", "mmr_lambda", default=0.5))
                 expanded = mmr_select(expanded, k=top_n, lam=lam)
             else:
-                expanded = _diversify(expanded, max_per=3, limit=top_n)
+                expanded = _diversify(expanded, max_per=3, limit=top_n,
+                                      named_keys=_named_keys(qa))
         expanded = _ensure_named_present(qa, expanded)
         return expanded
 
@@ -313,12 +332,16 @@ def retrieve(
         for h in ranked_sub:
             picked.setdefault(h.chunk.chunk_id, h)
     graph = get_graph()
-    # GUARANTEE every explicitly named provision is covered: fetch its chunk
-    # straight from the graph node map (a weak sub-query otherwise retrieves noise).
+    # GUARANTEE every explicitly named provision is FULLY covered: fetch ALL its
+    # chunks from the graph node map (a weak sub-query otherwise retrieves noise, and
+    # a partial fetch retrieves the wrong SUBSECTION — the '§73 time limit → §73(8)'
+    # miss). The final full-query rerank scores the whole pool, so extra candidates
+    # cost cross-encoder pairs, not precision.
+    named_per_node = int(cfg.p("retrieval", "named_provision_per_node", default=32))
     named = [canon_ref(f"section {s}") for s in qa.sections]
     named += [canon_ref(f"rule {r2}") for r2 in qa.rules]
     for key in named:
-        ids, sub = _graph_ids_for(graph, key)
+        ids, sub = _graph_ids_for(graph, key, per_node=named_per_node)
         for nh in _prefer_subsection(get_store(), [c for c in ids if c not in picked], sub):
             picked.setdefault(nh.chunk.chunk_id, nh)
     # graph expansion: from each named/seed provision, pull cross-referenced chunks.
@@ -330,9 +353,14 @@ def retrieve(
     new_ids = [cid for cid in graph.neighbors(seeds, hops=hops) if cid not in picked]
     for nh in get_store().get_by_ids(new_ids[:20]):
         picked.setdefault(nh.chunk.chunk_id, nh)
-    # final rerank against the FULL query, then cap per provision so the answer
-    # spans every named provision instead of repeating the dominant one.
-    ranked = _reference_preference(rerank(rerank_q, list(picked.values()),
-                    top_n=cfg.p("retrieval", "rerank_candidates", default=20)))
-    final = _diversify(expand_to_parents(ranked), max_per=2, limit=max(top_n, len(sub_tops)))
+    # final rerank against the FULL query — score the WHOLE picked pool (the named
+    # full-provision fetch can exceed the default candidate window; truncating it
+    # would silently drop the guaranteed chunks) — then cap per provision so the
+    # answer spans every named provision instead of repeating the dominant one.
+    pool = list(picked.values())
+    ranked = _reference_preference(rerank(rerank_q, pool,
+                    top_n=cfg.p("retrieval", "rerank_candidates", default=20),
+                    candidates=len(pool)))
+    final = _diversify(expand_to_parents(ranked), max_per=2,
+                       limit=max(top_n, len(sub_tops)), named_keys=_named_keys(qa))
     return final

@@ -21,14 +21,18 @@ retrieval:
                             #   calls but a strongly-relevant case still beats irrelevant
                             #   statute. 1.0 = pure relevance; lower = stronger statute bias.
   named_provision_fetch: true   # graph-fetch a named/concept-mapped section/rule on the
-                               #   provision path. Now GAP-ONLY (retrieval/core
-                               #   ._merge_named_provisions): fetches a provision ONLY when it
-                               #   is ENTIRELY absent from the candidate pool (true recall gap,
-                               #   e.g. §7 for "definition of supply"). The earlier MEASURED-
-                               #   NEGATIVE result (hit@k 0.889->0.833) came from prepending
-                               #   chapeau chunks for ALREADY-retrieved provisions; the gap-only
-                               #   guard skips those, so it fills misses without displacing hits.
-                               #   Re-verify with `make eval` (Step 6).
+                               #   provision path. FULL coverage (2026-07-06): every missing
+                               #   chunk of a named provision becomes a rerank CANDIDATE and
+                               #   the rerank window widens by the same count — score
+                               #   everything, displace nothing. (The earlier MEASURED-
+                               #   NEGATIVE result, hit@k 0.889->0.833, came from prepending
+                               #   into a FIXED window; the gap-only guard that replaced it
+                               #   then caused '§73 time limit → §73(8) only' misses: any one
+                               #   chunk of the section in the pool suppressed fetching the
+                               #   subsection that actually answers the question.)
+  named_provision_per_node: 32  # max chunks fetched per NAMED provision node (full-section
+                               #   coverage; bare-law sections run 4-35 chunks). Distinct
+                               #   from graph_chunks_per_node (cross-ref expansion budget).
   colbert: false            # ColBERT late-interaction rerank tier (bge-m3
                             #   multi-vector, computed on the fly). Default off
                             #   until eval-proven. No store change.

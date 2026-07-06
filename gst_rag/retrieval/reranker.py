@@ -137,7 +137,8 @@ def ready() -> bool:
     return _model() is not None
 
 
-def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) -> list[RetrievalHit]:
+def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None,
+           candidates: Optional[int] = None) -> list[RetrievalHit]:
     s = get_settings()
     top_n = top_n or s.p("retrieval", "rerank_top_n", default=6)
     if not hits:
@@ -149,7 +150,11 @@ def rerank(query: str, hits: list[RetrievalHit], top_n: Optional[int] = None) ->
     # latency (esp. on CPU). The RRF fusion already orders well, so only rerank the
     # strongest `rerank_candidates` — the rest never make top_n anyway. 12 keeps the
     # top_n=6 cut well-supplied while cutting CPU rerank time vs the old 16.
-    cand = int(os.getenv("RERANK_CANDIDATES", str(s.p("retrieval", "rerank_candidates", default=12))))
+    # `candidates` overrides the window: retrieval widens it by the number of
+    # named-provision chunks it prepended, so graph-guaranteed chunks are scored
+    # WITHOUT displacing hybrid candidates out of the window.
+    cand = candidates or int(os.getenv("RERANK_CANDIDATES",
+                                       str(s.p("retrieval", "rerank_candidates", default=12))))
     pool = hits[:cand]
     pairs = [(query, h.chunk.text) for h in pool]
     with _PREDICT_LOCK:

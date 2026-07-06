@@ -8,7 +8,8 @@ from ..query.understanding import QueryAnalysis
 from ..schema import Answer, Citation
 from .db import get_rates_db
 
-_STOP = {"gst", "rate", "tax", "on", "of", "the", "what", "is", "for", "much", "how"}
+_STOP = {"gst", "rate", "rates", "tax", "on", "of", "the", "what", "is", "are", "for",
+         "much", "how", "current", "applicable"}
 
 
 def _keyword(qa: QueryAnalysis) -> str | None:
@@ -16,10 +17,35 @@ def _keyword(qa: QueryAnalysis) -> str | None:
     return words[-1] if words else None
 
 
+def _content_words(qa: QueryAnalysis) -> list[str]:
+    return [w for w in re.findall(r"[a-zA-Z]{3,}", qa.raw.lower()) if w not in _STOP]
+
+
+def _word_match(qword: str, desc: str) -> bool:
+    """True when the query word matches some description word by 5-char stem prefix
+    ('electrical' ~ 'electrically', 'phones' ~ 'phone')."""
+    stem = qword[:5]
+    return any(w.startswith(stem) or qword.startswith(w[:5])
+               for w in re.findall(r"[a-zA-Z]{3,}", desc.lower()))
+
+
+def _rows_match_all_words(rows, words):
+    """Keep only rows whose description matches EVERY content word of the query.
+    A last-word match alone ('vehicles') served the 28% petrol/diesel row for an
+    ELECTRIC-vehicle question; requiring 'electrical' too makes the table abstain,
+    and the pipeline falls through to the web tier which answers correctly."""
+    if not words:
+        return rows
+    return [r for r in rows
+            if all(_word_match(w, r.description or "") for w in words)]
+
+
 def answer_rate_query(qa: QueryAnalysis) -> Answer:
     db = get_rates_db()
     hsn = qa.hsn_codes[0] if qa.hsn_codes else None
     rows = db.lookup(hsn=hsn, keyword=None if hsn else _keyword(qa), as_of=qa.as_of)
+    if not hsn:
+        rows = _rows_match_all_words(rows, _content_words(qa))
 
     if not rows:
         return Answer(

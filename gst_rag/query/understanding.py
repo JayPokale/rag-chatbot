@@ -127,6 +127,15 @@ _CONCEPT_PROVISION: list[tuple[re.Pattern, str | None, str | None]] = [
     (re.compile(r"\b(threshold[^.]*regist|who\s+(?:must|needs? to)\s+register|types? of registration)", re.I), "22", None),
     (re.compile(r"\breverse charge (?:mechanism)?\b(?![^.]*e-?commerce)", re.I), "9(3)", None),
     (re.compile(r"\b(annual return[^.]*late fee|gstr[-\s]?9c?[^.]*late fee|late fee[^.]*gstr[-\s]?9)\b", re.I), "47", "80"),
+    # Late fee for ANY return/statement filing delay → §47 (levy of late fee). The
+    # GSTR-9 anchor above didn't cover "late fee for delay in filing GSTR-1", which
+    # fell to the general tier and answered from model memory (Q11, 2026-07-06).
+    (re.compile(r"\blate[-\s]?fees?\b[^.?]{0,60}\b(?:gstr|returns?|statements?|filing|furnish\w*|delay\w*)"
+                r"|\b(?:gstr[-\s]?\d\w*|returns?|filing|furnish\w*)[^.?]{0,60}\blate[-\s]?fees?\b", re.I), "47", None),
+    # GSTR-1 = "details of outward supplies" u/s 37 — the form name never appears in the
+    # bare Act, so without the anchor dense retrieval must bridge the vocabulary gap.
+    # \b after 0*1 keeps GSTR-10/-11 from matching.
+    (re.compile(r"\bgstr[-\s]?0*1\b", re.I), "37", None),
     (re.compile(r"\binterest\s+on\s+(?:late|delayed)\s+payment\b", re.I), "50", None),
     # Anchors added from the 68-question batch failure set (RC-7, docs/analysis_report.md).
     # §7 re-enabled: check_corpus_coverage now shows s7 present in store + graph.

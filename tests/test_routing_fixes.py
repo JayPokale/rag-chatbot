@@ -66,3 +66,31 @@ def test_broad_conceptual_leaves_real_questions_alone():
               "what is reverse charge",
               "How does GST apply to free samples?"):
         assert not is_broad_conceptual(understand(q)), q
+
+
+# --- Q11 regression (2026-07-06): "late fee for delay in filing GSTR-1" fell to the
+# general tier (0.268) and answered from model memory. §47 (levy of late fee) and §37
+# (GSTR-1 = details of outward supplies) are now concept-anchored so the named-provision
+# machinery grounds the answer in the statute. ---
+
+def test_gstr1_late_fee_anchors_sections_47_and_37():
+    qa = understand("How is the late fee calculated for delay in filing GSTR-1?")
+    assert "47" in qa.sections, qa.sections
+    assert "37" in qa.sections, qa.sections
+
+
+def test_late_fee_anchor_covers_generic_return_phrasing():
+    qa = understand("What is the late fee for delayed filing of returns?")
+    assert "47" in qa.sections, qa.sections
+
+
+def test_gstr1_anchor_does_not_match_gstr10_or_11():
+    qa = understand("What is the late fee for GSTR-10 final return?")
+    assert "37" not in qa.sections, qa.sections
+    qa2 = understand("Who files GSTR-11?")
+    assert "37" not in qa2.sections, qa2.sections
+
+
+def test_interest_query_not_hijacked_by_late_fee_anchor():
+    qa = understand("What is the rate of interest for late payment of GST under Section 50?")
+    assert "47" not in qa.sections, qa.sections
