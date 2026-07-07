@@ -81,24 +81,27 @@ def _is_stub(text: str) -> bool:
 
 
 def _summarise(query: str, qa, wr: WebResult) -> Optional[str]:
-    """LLM-summarise a fetched page into a tight answer (the raw page is noisy), falling
-    back to the raw snippet when no live LLM is configured. Returns None when the page
-    does NOT actually answer the question — the caller then tries the next tier instead
-    of shipping a banner-wrapped non-answer."""
+    """LLM-summarise a fetched page into a tight answer (the raw page is noisy). Returns
+    None when the page does NOT answer the question, OR when no live summariser is
+    available — the caller then tries the next tier. We used to fall back to the raw
+    page snippet here, but a fetched page is nav-bars + boilerplate with the answer
+    buried somewhere in 1500 chars: users got page vomit instead of an answer
+    (2026-07-07). Skipping the tier lets the general tier give a clean short answer,
+    and a fully stubbed deployment abstains honestly."""
     question = getattr(qa, "raw", None) or query
     raw = (wr.text or "").strip()
-    body = raw
     try:
         from ..llm.generate import web_summarize
 
         summary = web_summarize(question, raw, wr.url)
-        if summary and not _is_stub(summary):
-            body = summary.strip()
-        else:
-            body = raw[:1500]                       # no live LLM -> show the raw snippet
     except Exception as e:                          # summariser must never break the answer
-        log.warning("web summarise failed (%s); using raw snippet", e)
-        body = raw[:1500]
+        log.warning("web summarise failed (%s); skipping web tier", e)
+        return None
+    if not summary or _is_stub(summary):
+        log.warning("web summariser returned stub (no live LLM?); skipping web tier for %s",
+                    wr.url)
+        return None
+    body = summary.strip()
     if _WEB_NO_ANSWER.search(body):
         log.info("web tier fetched %s but it doesn't answer the question; skipping", wr.url)
         return None

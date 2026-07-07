@@ -191,7 +191,12 @@ class LLMClient:
             self.api_key = s.llm_api_key
             self.model_primary = s.llm_model
             self.model_small = s.llm_model_small
-        self._real = bool(self.api_key) and self.api_key not in ("", "EMPTY")
+        # Real = a usable key, OR an explicitly configured self-hosted base. vLLM's
+        # convention is keyless servers with clients sending the literal "EMPTY", so
+        # requiring a key here left LLM_BASE_URL=<own vLLM> permanently in stub mode
+        # (2026-07-07: server answered everything with "[STUB ANSWER…]" + raw web dumps).
+        self._real = (bool(self.api_key) and self.api_key not in ("", "EMPTY")) \
+            or bool(os.getenv("LLM_BASE_URL", "").strip())
         if self._real:
             log.info("LLM endpoint %s model=%s (fallbacks=%s)",
                      self.base_url, self.single_model or self.model_primary,
@@ -216,7 +221,14 @@ class LLMClient:
             return self.model_small
         if model == "primary":
             return self.model_primary
-        return GROQ_MODELS.get(model, model)
+        mid = GROQ_MODELS.get(model, model)
+        # Per-task literal ids (e.g. web_summary_model's "qwen/qwen3.6-27b") live in
+        # Groq's namespace. On any other provider (self-hosted vLLM, OpenRouter) they
+        # 404 -> stub -> the web tier shipped raw page dumps (2026-07-07). Resolve them
+        # to the provider's own small model instead of passing them through.
+        if self.base_url != GROQ_BASE and mid not in (self.model_primary, self.model_small):
+            return self.model_small
+        return mid
 
     @staticmethod
     def _reff(model_id: str) -> Optional[str]:

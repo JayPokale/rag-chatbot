@@ -133,6 +133,9 @@ orchestration:
                                         #   primary for this extractive task, faster, lighter
                                         #   on rate limits. Grounded legal answers stay on
                                         #   primary (70B). Set to "primary" to unify.
+                                        #   This is a GROQ id: on any other provider
+                                        #   (self-hosted vLLM etc.) the client resolves it
+                                        #   to that provider's own model instead of 404ing.
   web_summary_temperature: 0.1
   web_summary_max_tokens: 600
 

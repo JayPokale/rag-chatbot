@@ -306,10 +306,61 @@ def test_model_id_resolves_alias_and_literal(monkeypatch):
 
     monkeypatch.delenv("COEFT_API_KEY", raising=False)     # COEFT lock off for this test
     monkeypatch.delenv("GST_SINGLE_MODEL", raising=False)   # unlocked per-task resolution
+    monkeypatch.setenv("GROQ_API_KEY", "k")                # Groq provider -> its namespace
     c = LLMClient()
     assert c._model_id("qwen36") == "qwen/qwen3.6-27b"      # alias -> id
     assert c._model_id("qwen/qwen3.6-27b") == "qwen/qwen3.6-27b"  # literal passthrough
     assert c._model_id("primary") == c.model_primary
+
+
+def test_model_id_non_groq_provider_resolves_foreign_literals(monkeypatch):
+    """2026-07-07 regression: on a self-hosted vLLM (LLM_BASE_URL), web_summarize's Groq
+    literal 'qwen/qwen3.6-27b' 404'd -> stub -> the web tier shipped raw page dumps.
+    Foreign per-task literals must resolve to the provider's own model."""
+    from gst_rag.llm.client import LLMClient
+
+    for var in ("COEFT_API_KEY", "GST_SINGLE_MODEL", "GROQ_API_KEY", "GROQ_API_KEY_2",
+                "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.example.com/v1")
+    monkeypatch.setenv("LLM_API_KEY", "sk-x")
+    monkeypatch.setenv("LLM_MODEL", "Qwen/Qwen3.6-27B-FP8")
+    monkeypatch.setenv("LLM_MODEL_SMALL", "Qwen/Qwen3.6-27B-FP8")
+    c = LLMClient()
+    assert c._model_id("qwen/qwen3.6-27b") == "Qwen/Qwen3.6-27B-FP8"  # foreign -> own
+    assert c._model_id("qwen36") == "Qwen/Qwen3.6-27B-FP8"            # alias too
+    assert c._model_id("primary") == "Qwen/Qwen3.6-27B-FP8"
+
+
+def test_keyless_selfhosted_vllm_is_real(monkeypatch):
+    """vLLM servers are often keyless (clients send the literal 'EMPTY'). An explicitly
+    set LLM_BASE_URL must NOT leave the client in stub mode — 2026-07-07: the server
+    pointed at its own vLLM with the default EMPTY key and every answer was
+    '[STUB ANSWER…]' (grounded) or a raw web-page dump (web tier)."""
+    from gst_rag.llm.client import LLMClient
+
+    for var in ("COEFT_API_KEY", "GST_SINGLE_MODEL", "GROQ_API_KEY", "GROQ_API_KEY_2",
+                "OPENROUTER_API_KEY", "LLM_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("LLM_BASE_URL", "http://localhost:8000/v1")
+    assert LLMClient().is_real
+
+
+def test_web_tier_skipped_not_raw_dumped_when_summariser_stubbed(monkeypatch):
+    """2026-07-07: with the summariser down, the web tier used to answer with raw[:1500]
+    of the fetched page (nav bars + boilerplate). It must skip the tier instead so the
+    general tier can give a clean answer."""
+    monkeypatch.setattr("gst_rag.orchestration.web.get_settings", lambda: _Cfg(web=True))
+    monkeypatch.setattr("gst_rag.llm.generate.web_summarize",
+                        lambda q, src, url: "[STUB ANSWER] no live LLM")
+    set_provider(lambda q, allow: WebResult("Skip to main content T T+ nav junk 5%",
+                                            "https://gst.gov.in/x", "t"))
+    try:
+        a = orchestrate_fallback("GST rate on EV?", _QA("GST rate on EV?"), "rate", 0.2,
+                                 general_fn=_gen)
+        assert a.route == "general" and "nav junk" not in a.text
+    finally:
+        set_provider(None)
 
 
 def test_single_model_lock_forces_every_task(monkeypatch):
