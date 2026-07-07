@@ -29,6 +29,16 @@ def test_stream_emits_status_before_meta():
     assert route_status["label"] in _ROUTE_STATUS.values() or route_status["label"] == "Searching the law"
 
 
+def test_stream_skips_blocking_nli_verify_by_default():
+    """2026-07-07: NLI verify (logged-only in blend mode) blocked the final event ~120s
+    on CPU for every provision answer. verifier.nli_on_stream defaults false -> the stream
+    must NOT emit a 'verify' status stage (i.e. it never runs the blocking verifier)."""
+    from gst_rag.config import get_settings
+    assert get_settings().p("verifier", "nli_on_stream", default=False) is False
+    events = _collect_events("What are the blocked credits under Section 17(5)?")
+    assert not any(e["type"] == "status" and e.get("stage") == "verify" for e in events)
+
+
 def test_crag_loop_returns_tuple():
     from gst_rag.pipeline import _crag_loop, _retrieve_for_route
     from gst_rag.query.understanding import understand

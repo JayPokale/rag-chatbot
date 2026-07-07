@@ -1038,9 +1038,18 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
         yield _final(ans)
         return
 
-    # --- verify (conditional — skips the 2nd 70B pass when confidence is high) ---
-    yield _status("verify", "Verifying the answer against the sources…")
-    vr = _verify_maybe(text, ctx, confidence)
+    # --- verify (grounding check) ---
+    # The NLI verifier's result is LOGGED-ONLY (blend mode: not shown to the user, see
+    # below) yet it BLOCKS the final event. On CPU over the 20k-chunk context it runs
+    # 100s+ per answer — generation finishes at ~37s, then the user waits ~120s on a
+    # check nobody sees (2026-07-07: every provision query on gst.jaypokale.me stalled
+    # here). Skip it on the stream by default; flip verifier.nli_on_stream to re-enable
+    # (only sane once nli_device is cuda). The non-stream answer_query path still verifies.
+    if s.p("verifier", "nli_on_stream", default=False):
+        yield _status("verify", "Verifying the answer against the sources…")
+        vr = _verify_maybe(text, ctx, confidence)
+    else:
+        vr = {"ok": True, "method": "skipped-stream-latency", "unsupported": []}
 
     # --- debate escalation (rare) ---
     debated = False

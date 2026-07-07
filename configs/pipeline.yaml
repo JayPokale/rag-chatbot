@@ -236,6 +236,11 @@ verifier:
   nli_warm: true            # warm-load NLI model at startup in a daemon thread (off-request)
   nli_max_sentences: 8      # max answer sentences NLI scores (was 12). Fewer = faster
                             #   CPU DeBERTa verify on long multi_hop answers.
+  nli_on_stream: false      # run the NLI verifier on the STREAMING path? OFF (2026-07-07):
+                            #   its result is logged-only (blend mode never shows it), but on
+                            #   CPU it blocks the final event ~120s over the 20k-chunk context
+                            #   — every provision answer stalled. The non-stream answer_query
+                            #   path still verifies. Only flip true once nli_device is cuda.
   calibrate_rerank: false   # map cross-encoder logits to [0,1] (logistic) so
                             #   the confidence gate threshold is comparable
                             #   across queries. Default off until tuned on eval.
