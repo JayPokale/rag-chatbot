@@ -56,7 +56,7 @@ else
   echo "!! no GPU visible — models on CPU (slow)."
 fi
 echo "==> checking vLLM at 127.0.0.1:8001 ..."
-if curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8001/v1/models 2>/dev/null | grep -q 200; then
+if curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8001/v1/models 2>/dev/null | grep -qE "200|401"; then
   echo "==> vLLM up."
 else
   echo "!! WARNING: vLLM not answering on 127.0.0.1:8001 — answers will be STUBBED until it's up."

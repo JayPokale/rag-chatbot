@@ -28,6 +28,17 @@ case "$(hostname -s)" in
   *login*) echo "ERROR: on a login node. srun onto a compute node first."; exit 1 ;;
 esac
 
+# read a var from the environment, else from .env
+envget() {
+  local k="$1" v=""
+  v="$(printenv "$k" 2>/dev/null || true)"
+  if [ -z "$v" ] && [ -f .env ]; then
+    v="$(grep -E "^${k}=" .env | tail -1 | cut -d= -f2- | tr -d '\r')"
+  fi
+  printf '%s' "$v"
+}
+
+
 if pgrep -f "uvicorn gst_rag.api" >/dev/null 2>&1; then
   echo "ERROR: uvicorn is running — embedded Qdrant is single-writer. Stop serving first."
   exit 1
@@ -113,7 +124,8 @@ if [ "${CONTEXTUAL:-0}" = "1" ]; then
     export LLM_BASE_URL="${INGEST_LLM_URL:-http://127.0.0.1:8001/v1}"
     export LLM_MODEL="${INGEST_LLM_MODEL:-Qwen/Qwen3.6-27B-FP8}"
     export LLM_MODEL_SMALL="$LLM_MODEL"
-    export LLM_API_KEY="${INGEST_LLM_KEY:-vllm-local}"   # non-empty so the client is "real"
+    local_key="$(envget LLM_API_KEY)"
+    export LLM_API_KEY="${INGEST_LLM_KEY:-${local_key:-vllm-local}}"   # non-empty so the client is "real"
     export GST_THINKING="${GST_THINKING:-off}"           # ingest context lines: no CoT (fast)
     echo "==> ingest LLM -> $LLM_BASE_URL ($LLM_MODEL)"
   fi
