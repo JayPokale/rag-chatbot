@@ -82,6 +82,8 @@ def test_rate_miss_falls_back_to_general(monkeypatch):
     )
     # neutralize the web tier (would attempt a live official-domain fetch on a rate cue)
     monkeypatch.setattr("gst_rag.orchestration.orchestrator.search_official", lambda q: None)
+    # neutralize the blended pass (2026-07-09) — this test exercises the CLASSIC chain
+    monkeypatch.setattr("gst_rag.pipeline._blended_fallback_answer", lambda *a, **k: None)
     monkeypatch.setattr(gen, "general_answer",
                         lambda q, hits=None, computed=None: "Rates were last revised by the GST Council; check CBIC.")
     a = answer_query("what is the gst rate on imported widgets")
@@ -97,6 +99,8 @@ def test_rate_miss_abstains_when_llm_dead(monkeypatch):
         lambda qa: Answer(query=qa.raw, route="rate", text="x", confidence=0.0, abstained=True),
     )
     monkeypatch.setattr("gst_rag.orchestration.orchestrator.search_official", lambda q: None)
+    # neutralize the blended pass (2026-07-09) — this test exercises the CLASSIC chain
+    monkeypatch.setattr("gst_rag.pipeline._blended_fallback_answer", lambda *a, **k: None)
     monkeypatch.setattr(gen, "general_answer",
                         lambda q, hits=None, computed=None: "[STUB ANSWER — no live LLM configured]")
     a = answer_query("what is the gst rate on imported widgets")

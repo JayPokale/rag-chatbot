@@ -208,13 +208,82 @@ def _general_fallback_answer(query: str, qa, route_name: str, confidence: float,
     )
 
 
+# Blended-fallback labelling: route -> (confidence floor, disclaimer). Floors mirror the
+# old exclusive tiers so the UI badges keep their meaning; route reflects the STRONGEST
+# non-corpus source that contributed (official web > open internet > memory).
+_BLEND_META = {
+    "web": (0.5, "Blends the retrieved documents, an official GST source and general "
+                 "knowledge — grounded citations preferred. Verify against the live page."),
+    "internet": (0.35, "Blends the retrieved documents, an open-internet source and "
+                       "general knowledge. Treat web specifics as pointers, not authority "
+                       "— verify against CBIC / the GST portal."),
+    "general": (0.0, "Blends the closest retrieved documents with general knowledge — "
+                     "retrieval confidence was low. Verify specifics against CBIC / the "
+                     "GST portal."),
+}
+
+
+def _blended_fallback_answer(query: str, qa, route_name: str, confidence: float,
+                             hits=None, computed=None):
+    """Combined fallback (owner ask 2026-07-09): ONE generation over all three evidence
+    tiers — low-confidence corpus extracts (the only citable source), one fetched web
+    page (attributed by a Source line), general knowledge — trust-ordered corpus > web >
+    memory. Replaces the old chain's summarise -> summarise -> general sequence, whose
+    2-3 sequential LLM calls discarded earlier tiers' work and ran minutes at self-hosted
+    token rates. Returns None on a stubbed LLM or a tripped duration guardrail (caller
+    then walks the old tier chain / abstains)."""
+    from .citations import resolve_and_renumber as _resolve
+    from .llm.generate import blended_answer
+    from .orchestration import gather_web
+
+    wr, tier = gather_web(query, qa)
+    bhits = (hits or [])[:5]
+    question = getattr(qa, "normalized", None) or query
+    try:
+        body = blended_answer(question, bhits, web=wr, computed=computed)
+    except Exception as e:  # never break the pipeline on the fallback path
+        log.warning("blended fallback error (%s)", e)
+        return None
+    body = (body or "").strip()
+    if not body or _is_stub(body):
+        return None
+    # Same guardrail as the general tier: a provision-specific question must not ship a
+    # GUESSED statutory duration. Web text counts as support (it is attributed).
+    if ((getattr(qa, "sections", None) or getattr(qa, "rules", None))
+            and _unsupported_durations(
+                body, query + " " + ((wr.text or "") if wr is not None else ""), bhits)):
+        log.warning("blended fallback asserted an unsupported statutory duration; skipping")
+        return None
+    text, citations = _resolve(body, bhits)
+    if wr is not None:
+        text += f"\n\nSource: {wr.url} (retrieved {wr.fetched_at})"
+    fb_route = tier or "general"   # NOT `route`: that name is the router fn module-wide
+    floor, disclaimer = _BLEND_META[fb_route]
+    return Answer(
+        query=query, route=fb_route, text=text, citations=citations,
+        confidence=max(confidence, floor), abstained=False,
+        as_of=str(qa.as_of) if getattr(qa, "as_of", None) else None,
+        disclaimer=disclaimer,
+    )
+
+
 def _orchestrated_fallback(query: str, qa, route_name: str, confidence: float,
-                           hits=None, computed=None):
-    """Tier-2 escalation entrypoint used at every abstain/miss site: official-domain web
-    (when enabled + fact-seeking) -> general knowledge. `hits` (1.1) are forwarded so the
-    general tier answers open-book from the low-confidence chunks; `computed` forwards a
-    hybrid question's deterministic figures so the general tier never re-does the math."""
+                           hits=None, computed=None, allow_blend: bool = True):
+    """Tier-2 escalation entrypoint used at every abstain/miss site. With
+    orchestration.blend_fallback on, first try ONE blended generation over corpus
+    extracts + web page + general knowledge (grounded-first); on None fall back to the
+    classic exclusive chain: official-domain web -> open internet -> general knowledge.
+    `hits` (1.1) are forwarded so the general/blend tiers answer open-book from the
+    low-confidence chunks; `computed` forwards a hybrid question's deterministic figures
+    so no tier ever re-does the math. `allow_blend=False` is passed by callers that
+    already ran the blended pass themselves (the streaming path)."""
     from .orchestration import orchestrate_fallback
+
+    if allow_blend and get_settings().p("orchestration", "blend_fallback", default=False):
+        ans = _blended_fallback_answer(query, qa, route_name, confidence,
+                                       hits=hits, computed=computed)
+        if ans is not None:
+            return ans
 
     def _general(q, qa2, rn, conf, hits=None):
         return _general_fallback_answer(q, qa2, rn, conf, hits=hits, computed=computed)
@@ -959,8 +1028,59 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
         # Announce it FIRST — the chain (official web -> open internet -> general) can
         # take a while, and the trail should say why nothing is streaming yet.
         yield _status("fallback", "Not in the documents — checking official sources and the internet…")
+        # Blended fallback (owner ask 2026-07-09), STREAMED: one generation over corpus
+        # extracts + fetched web page + general knowledge instead of the tier chain's
+        # 2-3 sequential non-streamed LLM calls — those left the caret dead for 1-2
+        # minutes at self-hosted token rates while summaries were built and discarded.
+        if s.p("orchestration", "blend_fallback", default=False):
+            from .llm.client import _strip_think
+            from .llm.generate import blended_answer_stream
+            from .orchestration import gather_web
+
+            wr, tier = gather_web(query, qa)
+            if wr is not None:
+                dom = wr.url.split("/")[2] if "://" in wr.url else wr.url
+                yield _status("web", f"Read {dom} — blending it with the document set…")
+            fb_route = tier or "general"   # NOT `route`: that name is the router fn above
+            floor, disclaimer = _BLEND_META[fb_route]
+            conf = max(confidence, floor)
+            bhits = (hits or [])[:5]
+            tokens = blended_answer_stream(qa.normalized, bhits, web=wr,
+                                           computed=computed_note)
+            # peek before emitting meta: a stubbed LLM yields one "[STUB…" chunk, which
+            # must not stream to the UI — fall through to the classic chain instead.
+            first = next(tokens, "")
+            if first and not _is_stub(first):
+                yield {"type": "meta", "route": fb_route, "confidence": conf,
+                       "abstained": False}
+                yield _status("generate",
+                              "Writing the answer — cited documents first, then web and "
+                              "general knowledge…")
+                parts = [first]
+                yield {"type": "token", "text": first}
+                for tok in tokens:
+                    parts.append(tok)
+                    yield {"type": "token", "text": tok}
+                text = _strip_think("".join(parts))
+                guard = ((qa.sections or qa.rules) and _unsupported_durations(
+                    text, query + " " + ((wr.text or "") if wr is not None else ""), bhits))
+                if text and not _is_stub(text) and not guard:
+                    text, citations = resolve_and_renumber(text, bhits)
+                    if wr is not None:
+                        text += f"\n\nSource: {wr.url} (retrieved {wr.fetched_at})"
+                    ans = Answer(
+                        query=query, route=fb_route, text=text, citations=citations,
+                        confidence=conf, abstained=False, as_of=as_of,
+                        disclaimer=disclaimer,
+                    )
+                    audit(clean_query, {"route": fb_route, "confidence": conf,
+                                        "fallback": "blend",
+                                        "cited": [c.label for c in citations]})
+                    yield _final(ans)
+                    return
+            # stub LLM or guardrail trip -> classic chain (blend already tried here)
         fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits,
-                                    computed=computed_note)
+                                    computed=computed_note, allow_blend=False)
         if fb is not None:
             yield {"type": "meta", "route": fb.route, "confidence": fb.confidence,
                    "abstained": False}

@@ -112,6 +112,52 @@ excerpts above. NEVER mention the excerpts, retrieval, or what they do or don't 
 the reader cannot see them; just answer the question plainly."""
 
 
+# --- blended fallback: ALL THREE evidence tiers in ONE generation (owner ask 2026-07-09) ---
+# On a corpus miss the old chain ran up to three sequential non-streamed LLM calls
+# (summarise official page -> summarise internet page -> general answer), discarding the
+# earlier tiers' work and leaving the streaming UI silent for 1-2 minutes at self-hosted
+# token rates. This single pass sees everything at once — low-confidence corpus extracts
+# (citable [n]), one fetched web page (attributed by URL), the model's own knowledge —
+# with an explicit trust order: corpus > web > memory.
+SYSTEM_BLEND_FALLBACK = """You are a GST (India) expert. Grounded retrieval could not fully
+answer this question, so you have up to three kinds of evidence, in strict trust order:
+1. CORPUS EXTRACTS from the official document set (possibly only partially relevant) — the
+   ONLY evidence you may cite with [n] markers.
+2. A WEB SOURCE page fetched for this question. It is attributed by a Source line under the
+   answer; do not add links of your own.
+3. Your own general GST knowledge.
+Rules:
+- LEAD with the direct answer in 1-2 plain sentences, then only the detail the question
+  needs, and stop. No padding or boilerplate.
+- Prefer the corpus extracts for every SPECIFIC legal fact (section / rule / notification
+  numbers, rates, monetary thresholds, dates, time limits, form names) and attach the
+  matching [n] marker. When the web source supplies a specific the extracts lack, you may
+  state it (no [n] marker — the Source line attributes it). NEVER state a specific that
+  appears in neither: describe the concept generally instead of guessing a number.
+- If the extracts and the web source conflict, the extracts win; note the conflict in one
+  short clause.
+- You MAY weave in plain-language explanation, practical framing, or a common pitfall from
+  your own knowledge, as ordinary prose with NO [n] marker.
+- NEVER mention "the extracts", "the context", "the web source", "the sources provided",
+  or retrieval — the reader cannot see them. Just answer the question.
+- Informational, not legal advice. No filler disclaimers."""
+
+BLEND_FALLBACK_TEMPLATE = """QUESTION: {question}
+
+CORPUS EXTRACTS (official document set — cite with [n]):
+\"\"\"
+{excerpts}
+\"\"\"
+
+WEB SOURCE ({url}):
+\"\"\"
+{web}
+\"\"\"
+
+Answer per the system rules: corpus extracts first (cited [n]), the web source for what
+they lack, general knowledge for plain-language framing only."""
+
+
 # Used to turn a fetched OFFICIAL GST page (CBIC / GST portal / PIB) into a tight answer.
 # The page text is trusted-as-source (already allowlist-checked + injection-scanned), so —
 # unlike SYSTEM_GENERAL — quoting its specific figures is allowed, but ONLY from the text.

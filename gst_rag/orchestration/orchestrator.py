@@ -141,6 +141,35 @@ def _answer_from_internet(query: str, qa, wr: WebResult, confidence: float) -> O
     )
 
 
+def gather_web(query: str, qa) -> tuple[Optional[WebResult], Optional[str]]:
+    """Fetch the best available web page WITHOUT summarising it — the blended-fallback
+    path feeds the raw page into ONE combined generation instead of burning an LLM call
+    per tier. Same enable flags, official-first order and wall-clock budget as the tier
+    chain. Returns (result, tier) where tier is "web" (official) or "internet" (open
+    web); (None, None) when nothing was fetched."""
+    import time
+
+    from ..config import get_settings
+
+    if not should_try_web(qa):
+        return None, None
+    budget = float(get_settings().p("orchestration", "web_budget_s", default=20.0))
+    t0 = time.monotonic()
+    if web_enabled():
+        wr = search_official(query)
+        if wr is not None and (wr.text or "").strip():
+            return wr, "web"
+    if internet_fallback_enabled():
+        if time.monotonic() - t0 < budget:
+            wr = search_internet(query)
+            if wr is not None and (wr.text or "").strip():
+                return wr, "internet"
+        else:
+            log.info("web budget (%.0fs) spent on the official tier; skipping internet tier",
+                     budget)
+    return None, None
+
+
 def orchestrate_fallback(
     query: str, qa, route_name: str, confidence: float,
     *, general_fn: Callable[..., Optional[Answer]], hits=None,

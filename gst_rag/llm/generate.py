@@ -8,8 +8,10 @@ from ..schema import RetrievalHit
 from .client import get_llm
 from .prompts import (
     ANSWER_TEMPLATE,
+    BLEND_FALLBACK_TEMPLATE,
     GENERAL_GROUNDED_TEMPLATE,
     GENERAL_TEMPLATE,
+    SYSTEM_BLEND_FALLBACK,
     SYSTEM_GENERAL,
     SYSTEM_GROUNDED,
     SYSTEM_GROUNDED_BLEND,
@@ -102,6 +104,59 @@ def general_answer(question: str, hits: list[RetrievalHit] | None = None,
     return get_llm().complete(
         prompt,
         system=SYSTEM_GENERAL,
+        model="primary",
+        temperature=s.p("general_fallback", "temperature", default=0.3),
+        max_tokens=s.p("general_fallback", "max_tokens", default=700),
+    )
+
+
+def _blend_prompt(question: str, hits: list[RetrievalHit] | None,
+                  web, computed: str | None) -> str:
+    """Prompt for the blended fallback. `web` is an orchestration WebResult or None.
+    Callers slice `hits` themselves and MUST resolve [n] citations against the same
+    slice they pass here (build_context numbers blocks in list order)."""
+    excerpts = build_context(hits) if hits else "(no relevant extracts were found)"
+    web_text = (web.text or "").strip()[:6000] if web is not None else ""
+    prompt = BLEND_FALLBACK_TEMPLATE.format(
+        question=question,
+        excerpts=excerpts,
+        url=(web.url if web is not None else "none"),
+        web=web_text or "(no web source was available)",
+    )
+    if computed:
+        prompt += (
+            "\n\nA deterministic statutory calculator has ALREADY computed the arithmetic "
+            "for this question:\n" + computed +
+            "\nUse these exact figures verbatim in your answer — do not recompute, "
+            "re-round, or estimate them."
+        )
+    return prompt
+
+
+def blended_answer(question: str, hits: list[RetrievalHit] | None = None,
+                   web=None, computed: str | None = None) -> str:
+    """ONE pass over all three evidence tiers — corpus extracts (citable [n]), a fetched
+    web page, own knowledge — trust-ordered corpus > web > memory. Replaces the old
+    fallback chain's summarise -> summarise -> general sequence (3 LLM calls, earlier
+    tiers' work discarded). Returns the stub marker when no live LLM is configured."""
+    s = get_settings()
+    return get_llm().complete(
+        _blend_prompt(question, hits, web, computed),
+        system=SYSTEM_BLEND_FALLBACK,
+        model="primary",
+        temperature=s.p("general_fallback", "temperature", default=0.3),
+        max_tokens=s.p("general_fallback", "max_tokens", default=700),
+    )
+
+
+def blended_answer_stream(question: str, hits: list[RetrievalHit] | None = None,
+                          web=None, computed: str | None = None):
+    """Streaming twin of blended_answer, so fallback answers stream like grounded ones
+    instead of leaving the UI caret dead while a non-streamed tier chain runs."""
+    s = get_settings()
+    return get_llm().stream(
+        _blend_prompt(question, hits, web, computed),
+        system=SYSTEM_BLEND_FALLBACK,
         model="primary",
         temperature=s.p("general_fallback", "temperature", default=0.3),
         max_tokens=s.p("general_fallback", "max_tokens", default=700),

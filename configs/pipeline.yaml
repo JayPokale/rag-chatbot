@@ -121,6 +121,19 @@ orchestration:
                             #   hosts filtered) before answering from model memory. Answers are
                             #   labelled route="internet" + an unofficial-source disclaimer so
                             #   the UI badges them; the body has no banner (labelling v3).
+  blend_fallback: true      # Combined fallback (owner ask 2026-07-09): instead of the
+                            #   EXCLUSIVE tier chain (summarise official page -> summarise
+                            #   internet page -> general answer: 2-3 sequential non-streamed
+                            #   LLM calls, earlier tiers' work discarded, streaming UI silent
+                            #   for 1-2 min at self-hosted token rates), run ONE generation —
+                            #   streamed on /query/stream — that sees the low-confidence
+                            #   corpus extracts (the only citable source, [n] markers kept),
+                            #   the best fetched web page (attributed by a Source line), and
+                            #   the model's own knowledge, trust-ordered corpus > web >
+                            #   memory. Route/badge = strongest non-corpus source used
+                            #   (web / internet / general). Falls back to the classic chain
+                            #   when the LLM is stubbed or a guardrail trips. Code default
+                            #   false (fail-safe when the config is missing).
   web_allowlist:            # results accepted ONLY from these domains (+ their subdomains)
     - cbic-gst.gov.in
     - gst.gov.in

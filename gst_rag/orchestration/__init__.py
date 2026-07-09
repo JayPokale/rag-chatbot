@@ -10,7 +10,7 @@ injection-scanned, and labelled route="internet" with an unofficial-source discl
 """
 import os
 
-from .orchestrator import orchestrate_fallback, wants_fresh_facts
+from .orchestrator import gather_web, orchestrate_fallback, wants_fresh_facts
 from .providers import default_web_provider
 from .web import (
     WebResult,
@@ -28,6 +28,7 @@ if os.getenv("GST_WEB_PROVIDER", "").lower() != "off":
     set_provider(default_web_provider)
 
 __all__ = [
+    "gather_web",
     "orchestrate_fallback",
     "wants_fresh_facts",
     "WebResult",
