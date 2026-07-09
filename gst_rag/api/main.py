@@ -541,48 +541,70 @@ class ChatIn(BaseModel):
     id: str
     title: str = "Untitled"
     turns: list[dict] = []
-    createdAt: int = 0  # ms epoch, matches the frontend's Date.now()
+    createdAt: int = 0   # ms epoch, matches the frontend's Date.now()
+    updatedAt: int = 0   # bumped by the client on every mutation; beats a tombstone
 
 
-def _load_chats() -> dict[str, dict]:
+def _load_chats() -> tuple[dict[str, dict], dict[str, int]]:
+    """Returns (chats by id, tombstones id -> deleted-at ms). Tombstones make deletes
+    propagate across devices: without them, any OTHER open device still holding the
+    deleted chat re-PUTs it on its next change and the zombie returns. A pushed chat
+    beats its tombstone only when the client touched it AFTER the delete
+    (updatedAt > deleted-at) — that is how Undo survives while stale copies stay dead."""
     try:
-        return {c["id"]: c for c in _json.loads(_CHATS_PATH.read_text()) if c.get("id")}
+        data = _json.loads(_CHATS_PATH.read_text())
+        if isinstance(data, list):  # legacy shape (first deploy): bare chat list
+            data = {"chats": data, "deleted": {}}
+        chats = {c["id"]: c for c in data.get("chats", []) if c.get("id")}
+        deleted = {str(k): int(v) for k, v in (data.get("deleted") or {}).items()}
+        return chats, deleted
     except Exception:  # absent or corrupt file -> start empty, never 500
-        return {}
+        return {}, {}
 
 
-def _save_chats(chats: dict[str, dict]) -> None:
+def _save_chats(chats: dict[str, dict], deleted: dict[str, int]) -> None:
+    if len(deleted) > 500:  # keep the newest tombstones; ancient ids can't resurrect anyway
+        deleted = dict(sorted(deleted.items(), key=lambda kv: kv[1], reverse=True)[:500])
     _CHATS_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = _CHATS_PATH.with_suffix(".json.tmp")
-    tmp.write_text(_json.dumps(list(chats.values()), ensure_ascii=False))
+    tmp.write_text(_json.dumps({"chats": list(chats.values()), "deleted": deleted},
+                               ensure_ascii=False))
     tmp.replace(_CHATS_PATH)  # atomic: readers never see a half-written file
 
 
 @app.get("/chats")
-def chats_list() -> list[dict]:
+def chats_list() -> dict:
+    """Shared history + tombstones. Clients drop any local chat whose id is tombstoned
+    (unless they touched it after the delete), so deletes propagate across devices."""
     with _chats_lock:
-        chats = _load_chats()
-    return sorted(chats.values(), key=lambda c: c.get("createdAt", 0), reverse=True)
+        chats, deleted = _load_chats()
+    return {"chats": sorted(chats.values(), key=lambda c: c.get("createdAt", 0), reverse=True),
+            "deleted": deleted}
 
 
 @app.put("/chats")
 def chats_put(body: list[ChatIn]) -> dict:
     with _chats_lock:
-        chats = _load_chats()
+        chats, deleted = _load_chats()
         for c in body:
-            if c.turns:  # empty "New chat" shells stay local-only
-                chats[c.id] = c.model_dump()
-        _save_chats(chats)
+            if not c.turns:  # empty "New chat" shells stay local-only
+                continue
+            if c.id in deleted and c.updatedAt <= deleted[c.id]:
+                continue     # stale copy of a deleted chat -> stays dead
+            deleted.pop(c.id, None)  # touched after deletion (Undo) -> resurrect
+            chats[c.id] = c.model_dump()
+        _save_chats(chats, deleted)
         return {"stored": len(chats)}
 
 
 @app.delete("/chats/{chat_id}")
 def chats_delete(chat_id: str) -> dict:
+    import time as _t
     with _chats_lock:
-        chats = _load_chats()
+        chats, deleted = _load_chats()
         removed = chats.pop(chat_id, None) is not None
-        if removed:
-            _save_chats(chats)
+        deleted[chat_id] = int(_t.time() * 1000)  # tombstone even if unknown here
+        _save_chats(chats, deleted)
     return {"removed": removed}
 
 

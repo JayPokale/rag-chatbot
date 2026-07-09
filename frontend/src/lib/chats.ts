@@ -15,6 +15,9 @@ export interface Chat {
   title: string;
   turns: Turn[];
   createdAt: number;
+  // bumped on every mutation; lets the server tell a deliberate Undo-restore apart
+  // from another device's STALE copy of a chat that was deleted elsewhere.
+  updatedAt?: number;
 }
 
 const KEY = "gst-rag-chats-v1";
@@ -42,7 +45,8 @@ function persist(chats: Chat[]): void {
 }
 
 export function newChat(): Chat {
-  return { id: uid(), title: "New chat", turns: [], createdAt: Date.now() };
+  const now = Date.now();
+  return { id: uid(), title: "New chat", turns: [], createdAt: now, updatedAt: now };
 }
 
 // --- server mirror ---------------------------------------------------------
@@ -52,23 +56,33 @@ export function newChat(): Chat {
 // offline dev or an expired session just falls back to local-only behaviour.
 
 function lastAt(c: Chat): number {
-  return c.turns[c.turns.length - 1]?.at ?? c.createdAt;
+  return Math.max(c.updatedAt ?? 0, c.turns[c.turns.length - 1]?.at ?? 0, c.createdAt);
 }
 
-/** Union by id; when both sides have a chat, the one with the newer last turn wins. */
-function mergeChats(a: Chat[], b: Chat[]): Chat[] {
+/** Union by id; when both sides have a chat, the most recently touched copy wins.
+ *  Chats the server tombstoned are dropped unless touched AFTER the delete (Undo). */
+function mergeChats(a: Chat[], b: Chat[], deleted: Record<string, number> = {}): Chat[] {
   const byId = new Map<string, Chat>();
   for (const c of [...a, ...b]) {
     const prev = byId.get(c.id);
     if (!prev || lastAt(c) > lastAt(prev)) byId.set(c.id, c);
   }
-  return [...byId.values()].sort((x, y) => y.createdAt - x.createdAt);
+  return [...byId.values()]
+    .filter((c) => !(deleted[c.id] && lastAt(c) <= deleted[c.id]))
+    .sort((x, y) => y.createdAt - x.createdAt);
 }
 
-async function fetchServerChats(): Promise<Chat[]> {
+interface ServerChats {
+  chats: Chat[];
+  deleted: Record<string, number>;
+}
+
+async function fetchServerChats(): Promise<ServerChats> {
   const r = await fetch("/chats");
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
+  const data = await r.json();
+  if (Array.isArray(data)) return { chats: data, deleted: {} }; // first-deploy shape
+  return { chats: data.chats ?? [], deleted: data.deleted ?? {} };
 }
 
 let pushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -164,15 +178,41 @@ export function useChats() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  // pull the shared server history once on mount and merge it in (server wins on
-  // newer last-turn). Failure = not logged in / offline -> stay local-only.
+  // pull the shared server history on mount AND whenever the window regains focus
+  // (throttled), so a chat made on one device shows up on another that is already
+  // open — not only after a reload. Failure = not logged in / offline -> local-only.
   useEffect(() => {
-    fetchServerChats()
-      .then((server) => {
-        if (server.length) setChats((prev) => mergeChats(prev, server));
-      })
-      .catch(() => {});
+    let last = 0;
+    const sync = () => {
+      if (Date.now() - last < 10_000) return; // focus events can burst
+      last = Date.now();
+      fetchServerChats()
+        .then(({ chats: server, deleted }) => {
+          if (server.length || Object.keys(deleted).length) {
+            setChats((prev) => {
+              const next = mergeChats(prev, server, deleted);
+              return next.length ? next : [newChat()];
+            });
+          }
+        })
+        .catch(() => {});
+    };
+    sync();
+    const onVis = () => document.visibilityState === "visible" && sync();
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, []);
+
+  // self-heal the selection when the active chat disappears (deleted on another device)
+  useEffect(() => {
+    if (activeId && !chats.some((c) => c.id === activeId)) {
+      setActiveId(chats[0]?.id || "");
+    }
+  }, [chats, activeId]);
 
   useEffect(() => {
     persist(chats);
@@ -225,7 +265,9 @@ export function useChats() {
         .sort((a, b) => a.index - b.index)
         .forEach(({ chat, index }) => {
           if (!next.some((c) => c.id === chat.id)) {
-            next.splice(Math.min(index, next.length), 0, chat);
+            // fresh updatedAt beats the server tombstone -> the Undo resurrects the
+            // chat everywhere, while other devices' stale copies stay deleted.
+            next.splice(Math.min(index, next.length), 0, { ...chat, updatedAt: Date.now() });
           }
         });
       return next;
@@ -236,7 +278,9 @@ export function useChats() {
   const rename = useCallback((id: string, title: string) => {
     const t = title.trim();
     if (!t) return;
-    setChats((prev) => prev.map((c) => (c.id === id ? { ...c, title: t } : c)));
+    setChats((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, title: t, updatedAt: Date.now() } : c)),
+    );
   }, []);
 
   const addTurn = useCallback((id: string, turn: Turn) => {
@@ -247,7 +291,8 @@ export function useChats() {
           c.turns.length === 0 && turn.kind === "user"
             ? turn.text.slice(0, 40) + (turn.text.length > 40 ? "…" : "")
             : c.title;
-        return { ...c, title, turns: [...c.turns, { ...turn, at: turn.at ?? Date.now() }] };
+        return { ...c, title, updatedAt: Date.now(),
+                 turns: [...c.turns, { ...turn, at: turn.at ?? Date.now() }] };
       }),
     );
   }, []);
@@ -261,7 +306,7 @@ export function useChats() {
         const turns = c.turns.slice(0, -1);
         const prev = c.turns[c.turns.length - 1];
         turns.push({ ...turn, at: turn.at ?? prev.at ?? Date.now() });
-        return { ...c, turns };
+        return { ...c, turns, updatedAt: Date.now() };
       }),
     );
   }, []);
@@ -271,7 +316,9 @@ export function useChats() {
   const removeLast = useCallback((id: string) => {
     setChats((prev) =>
       prev.map((c) =>
-        c.id === id && c.turns.length ? { ...c, turns: c.turns.slice(0, -1) } : c,
+        c.id === id && c.turns.length
+          ? { ...c, turns: c.turns.slice(0, -1), updatedAt: Date.now() }
+          : c,
       ),
     );
   }, []);
@@ -288,7 +335,8 @@ export function useChats() {
           const before = c.turns.slice(0, index);           // untouched earlier context
           history = toHistory(before);
           const edited: Turn = { kind: "user", text, at: Date.now() };
-          return { ...c, turns: [...before, edited] };       // everything after is invalidated
+          // everything after is invalidated
+          return { ...c, turns: [...before, edited], updatedAt: Date.now() };
         }),
       );
       return history;
