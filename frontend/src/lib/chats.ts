@@ -45,6 +45,60 @@ export function newChat(): Chat {
   return { id: uid(), title: "New chat", turns: [], createdAt: Date.now() };
 }
 
+// --- server mirror ---------------------------------------------------------
+// Chats are shared across every logged-in tester: GET /chats on mount merges the
+// server's copy with localStorage; every local change PUTs back (the server merges
+// by id, so parallel browsers don't clobber each other). All calls fail soft —
+// offline dev or an expired session just falls back to local-only behaviour.
+
+function lastAt(c: Chat): number {
+  return c.turns[c.turns.length - 1]?.at ?? c.createdAt;
+}
+
+/** Union by id; when both sides have a chat, the one with the newer last turn wins. */
+function mergeChats(a: Chat[], b: Chat[]): Chat[] {
+  const byId = new Map<string, Chat>();
+  for (const c of [...a, ...b]) {
+    const prev = byId.get(c.id);
+    if (!prev || lastAt(c) > lastAt(prev)) byId.set(c.id, c);
+  }
+  return [...byId.values()].sort((x, y) => y.createdAt - x.createdAt);
+}
+
+async function fetchServerChats(): Promise<Chat[]> {
+  const r = await fetch("/chats");
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+let pushTimer: ReturnType<typeof setTimeout> | undefined;
+
+function pushServerChats(chats: Chat[]): void {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => {
+    // in-flight drafts are transient UI state; empty shells stay local-only
+    const clean = chats
+      .map((c) => ({ ...c, turns: c.turns.filter((t) => t.kind !== "draft") }))
+      .filter((c) => c.turns.length > 0);
+    if (!clean.length) return;
+    fetch("/chats", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(clean),
+    }).catch(() => {
+      /* offline / logged out — localStorage still has it */
+    });
+  }, 800);
+}
+
+function deleteServerChats(ids: string[]): void {
+  for (const id of ids) {
+    fetch(`/chats/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {
+      /* non-fatal */
+    });
+  }
+}
+
 /** Resolved (user/bot) turns -> LLM-style history for the backend. Drafts/errors
  *  are dropped; only completed exchanges carry context. Bounded to the last few. */
 export function toHistory(turns: Turn[], max = 6): ChatMsg[] {
@@ -110,7 +164,20 @@ export function useChats() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  useEffect(() => persist(chats), [chats]);
+  // pull the shared server history once on mount and merge it in (server wins on
+  // newer last-turn). Failure = not logged in / offline -> stay local-only.
+  useEffect(() => {
+    fetchServerChats()
+      .then((server) => {
+        if (server.length) setChats((prev) => mergeChats(prev, server));
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    persist(chats);
+    pushServerChats(chats); // debounced; server merges by id
+  }, [chats]);
 
   const active = chats.find((c) => c.id === activeId) ?? chats[0];
 
@@ -128,6 +195,7 @@ export function useChats() {
     (ids: string[]): { chat: Chat; index: number }[] => {
       const set = new Set(ids);
       let removed: { chat: Chat; index: number }[] = [];
+      deleteServerChats(ids); // Undo re-PUTs them via the persist effect
       setChats((prev) => {
         removed = prev
           .map((c, index) => ({ chat: c, index }))

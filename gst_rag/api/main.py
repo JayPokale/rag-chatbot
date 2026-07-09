@@ -521,6 +521,71 @@ def feedback(body: FeedbackIn) -> dict:
     return {"recorded": True}
 
 
+# --- shared chat store (testing aid) -------------------------------------------
+# Chats made in the UI are mirrored server-side so every logged-in tester sees the
+# same history (the login is a single shared credential anyway). Flat JSON file keyed
+# by chat id — this deployment runs without Postgres (health: postgres=memory), so a
+# file is the only store that survives restarts. PUT merges by id and never deletes,
+# so two browsers syncing concurrently can't clobber each other's chats; deletes are
+# explicit per-id.
+import json as _json
+import threading as _threading
+
+from ..config import DATA_DIR as _DATA_DIR
+
+_CHATS_PATH = Path(os.getenv("CHATS_PATH", str(_DATA_DIR / "chats.json")))
+_chats_lock = _threading.Lock()
+
+
+class ChatIn(BaseModel):
+    id: str
+    title: str = "Untitled"
+    turns: list[dict] = []
+    createdAt: int = 0  # ms epoch, matches the frontend's Date.now()
+
+
+def _load_chats() -> dict[str, dict]:
+    try:
+        return {c["id"]: c for c in _json.loads(_CHATS_PATH.read_text()) if c.get("id")}
+    except Exception:  # absent or corrupt file -> start empty, never 500
+        return {}
+
+
+def _save_chats(chats: dict[str, dict]) -> None:
+    _CHATS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _CHATS_PATH.with_suffix(".json.tmp")
+    tmp.write_text(_json.dumps(list(chats.values()), ensure_ascii=False))
+    tmp.replace(_CHATS_PATH)  # atomic: readers never see a half-written file
+
+
+@app.get("/chats")
+def chats_list() -> list[dict]:
+    with _chats_lock:
+        chats = _load_chats()
+    return sorted(chats.values(), key=lambda c: c.get("createdAt", 0), reverse=True)
+
+
+@app.put("/chats")
+def chats_put(body: list[ChatIn]) -> dict:
+    with _chats_lock:
+        chats = _load_chats()
+        for c in body:
+            if c.turns:  # empty "New chat" shells stay local-only
+                chats[c.id] = c.model_dump()
+        _save_chats(chats)
+        return {"stored": len(chats)}
+
+
+@app.delete("/chats/{chat_id}")
+def chats_delete(chat_id: str) -> dict:
+    with _chats_lock:
+        chats = _load_chats()
+        removed = chats.pop(chat_id, None) is not None
+        if removed:
+            _save_chats(chats)
+    return {"removed": removed}
+
+
 # --- simple login gate (fixed credentials, signed cookie) ----------------------
 # Protects the public deployment so randoms can't burn compute. Credentials + secret
 # come from env (APP_USERNAME / APP_PASSWORD / APP_SECRET). The gate is OFF when
@@ -536,7 +601,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 _COOKIE = "gst_session"
 # expensive / data routes that must never be hit unauthenticated (API -> 401 JSON)
-_API_PREFIXES = ("/query", "/document", "/section", "/metrics", "/feedback", "/trace", "/api")
+_API_PREFIXES = ("/query", "/document", "/section", "/metrics", "/feedback", "/trace", "/api",
+                 "/chats")
 # always reachable without login
 _OPEN_PATHS = {"/login", "/logout", "/health", "/favicon.ico"}
 

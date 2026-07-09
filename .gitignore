@@ -54,3 +54,6 @@ tmp/
 data/rates_extracted.json
 gst_rag/_build_stamp.py
 data/query_log/
+
+# shared server-side chat store (runtime state, per-deployment)
+data/chats.json
