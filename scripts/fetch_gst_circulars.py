@@ -25,6 +25,9 @@ DEST = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data/raw/GSTCouncil/cgs
 # circular PDFs are named circular-no-*, cir-*, circular_* — nav strays (constitution
 # amendment, discussion papers) never match this
 _CIRC_HREF = re.compile(r'href="(/sites/default/files/[^"]*(?:circular|cir[-_])[^"]*\.pdf)"', re.I)
+# each circular ships an English + a Hindi copy ("...-hindi.pdf", sometimes "...-h.pdf");
+# the corpus is English-only — the embedder/chunker would just index Devanagari mojibake
+_HINDI = re.compile(r"hindi|[-_]h\.pdf$", re.I)
 
 
 def main() -> None:
@@ -38,7 +41,8 @@ def main() -> None:
         r = session.get(LIST_URL, params={"page": page}, timeout=30)
         if r.status_code != 200:
             break
-        links = [h for h in _CIRC_HREF.findall(r.text) if h not in seen]
+        links = [h for h in _CIRC_HREF.findall(r.text)
+                 if h not in seen and not _HINDI.search(h)]
         if not links and page > 0:          # ran past the last page
             break
         seen.update(links)
