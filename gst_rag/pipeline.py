@@ -165,6 +165,32 @@ def _unsupported_durations(body: str, query: str, hits) -> bool:
     return bool(claims - supported)
 
 
+# Leading retrieval-narration sentence ("The provided evidence does not contain...",
+# "Based on the available context..."): every answer prompt forbids these — the reader
+# cannot see any "provided evidence" — but the model still opens with one on corpus
+# misses (observed live 2026-07-10; testers also reported "The provided context is
+# insufficient to explain Section 9(5)"). Deterministic strip beats re-prompting.
+_META_NARRATION = _re.compile(
+    r"^(?:(?:based\s+on\s+)?the\s+(?:provided|available|given)\s+"
+    r"(?:evidence|context|extracts?|documents?|sources?|excerpts?))\b[^.\n]*[.:]\s*",
+    _re.I,
+)
+
+
+def _strip_meta_narration(body: str) -> str:
+    """Drop LEADING sentences that narrate the retrieval. Leading only — a mid-answer
+    legal negative ("the notification does not cover X") is content, not narration.
+    Fail-safe: if stripping would empty the answer, keep the original."""
+    out = body.lstrip()
+    for _ in range(2):                      # at most the first two sentences
+        m = _META_NARRATION.match(out)
+        if not m:
+            break
+        out = out[m.end():].lstrip()
+    out = out.strip()
+    return out if out else body
+
+
 def _general_fallback_answer(query: str, qa, route_name: str, confidence: float,
                              hits=None, computed=None):
     """Assistant-style fallback for when grounded retrieval can't answer — the bot
@@ -200,7 +226,7 @@ def _general_fallback_answer(query: str, qa, route_name: str, confidence: float,
                     "provision-specific question; abstaining instead")
         return None
     return Answer(
-        query=query, route="general", text=body.strip(),
+        query=query, route="general", text=_strip_meta_narration(body.strip()),
         confidence=confidence, abstained=False,
         as_of=str(qa.as_of) if getattr(qa, "as_of", None) else None,
         disclaimer="General information, not legal advice and not from the official "
@@ -244,7 +270,7 @@ def _blended_fallback_answer(query: str, qa, route_name: str, confidence: float,
     except Exception as e:  # never break the pipeline on the fallback path
         log.warning("blended fallback error (%s)", e)
         return None
-    body = (body or "").strip()
+    body = _strip_meta_narration((body or "").strip())
     if not body or _is_stub(body):
         return None
     # Same guardrail as the general tier: a provision-specific question must not ship a
@@ -1061,7 +1087,9 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
                 for tok in tokens:
                     parts.append(tok)
                     yield {"type": "token", "text": tok}
-                text = _strip_think("".join(parts))
+                # strip fixes the SAVED answer; the streamed draft may briefly show the
+                # narration sentence, but the final event replaces the draft wholesale
+                text = _strip_meta_narration(_strip_think("".join(parts)))
                 guard = ((qa.sections or qa.rules) and _unsupported_durations(
                     text, query + " " + ((wr.text or "") if wr is not None else ""), bhits))
                 if text and not _is_stub(text) and not guard:

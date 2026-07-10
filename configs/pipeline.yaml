@@ -172,7 +172,9 @@ general_fallback:
                             #   The hard abstain_message below is now the LAST resort
                             #   (fallback disabled or no live LLM).
   temperature: 0.3          # slightly warmer than grounded (0.1) for natural language
-  max_tokens: 700
+  max_tokens: 1400          # raised from 700 (2026-07-10): also used by the blended
+                            #   fallback, whose structured practitioner answers were
+                            #   truncating; Groq TPM constraint gone (self-hosted vLLM)
 
 debate:
   enabled: false            # 3 extra 70B calls (defense/opposition/ruling) per trigger.
@@ -212,10 +214,10 @@ generation:
   general_supplement: false
   supplement_temperature: 0.3
   supplement_max_tokens: 220
-  max_tokens: 768           # was 1200; trimmed to stay under the Groq free-tier
-                            #   tokens-per-minute cap (a 1200-tok answer + long context
-                            #   + the verifier pass blew TPM -> 429 -> stub). Enough for
-                            #   a structured GST answer. Raise once the LLM is self-hosted.
+  max_tokens: 1800          # raised from 768 (2026-07-10): the Groq TPM cap that forced
+                            #   the trim is gone (self-hosted vLLM), and the practitioner
+                            #   answer spec (headings + tables + Legal Basis) needs the
+                            #   headroom — 768 truncated structured answers mid-table.
   structured_output: true   # rule → exception → condition → rate → citation
   # Tier 1 answer-quality: feed only the most relevant chunks into the answer context.
   # Fewer, tighter chunks -> less tangential "unnecessary info" and fewer chunks for the

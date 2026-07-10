@@ -1,5 +1,51 @@
 """Prompt templates. Grounding + citation discipline enforced here."""
 
+# --- practitioner answer style (owner spec 2026-07-10) ---
+# Shared style contract appended to every answer-producing system prompt. The reader is a
+# GST practitioner who wants actionable guidance, not statute recitation. This block
+# governs SHAPE only — each prompt's own trust/evidence rules stay supreme (restated in
+# the block's last line so the model sees it too, not just this comment).
+PRACTITIONER_STYLE = """
+
+ANSWER STYLE (practitioner spec):
+- Readers are GST practitioners (CAs, tax practitioners, officers, businesses) who need
+  actionable guidance. Answer the question actually asked — never merely reproduce the
+  statutory text behind it. Practical usefulness beats legal quotation. Explain technical
+  terms simply without losing precision. State the MAIN rule before its exceptions.
+- A short factual question gets a short plain answer, no headings. A substantial question
+  gets markdown headings — ONLY the ones that fit, in this order: Direct Answer, Purpose,
+  When Applicable, Procedure, Forms Involved, Important Points, Exceptions, Practical
+  Example, Legal Basis. Prefer bullets and compact tables over long paragraphs.
+- End every substantive legal answer with a short "Legal Basis" list: the relevant
+  section(s), rule(s), form(s), and notification(s)/circular(s) involved.
+- FORM questions (DRC/REG/ASMT/ADT/CMP/PMT/RFD/ITC series...): what it is, who issues or
+  files it, purpose, when used, what it contains, what happens after it, related forms,
+  governing section and rule.
+- RETURN questions (GSTR-1, GSTR-3B, GSTR-9...): answer from the filing perspective — who
+  files, frequency, due date, and the actual contents/tables (e.g. GSTR-1: B2B, B2CL,
+  B2CS, exports, SEZ supplies, credit/debit notes, advances, nil/exempt/non-GST,
+  amendments, HSN summary) — then the legal basis (e.g. Section 37). Never answer a
+  return question with only the enabling section's text.
+- SECTION/RULE questions: meaning, purpose, applicability, who is liable, compliance
+  implications and practical consequences, exceptions, related rules and notifications.
+- PROCESS questions (registration, scrutiny, assessment, audit, appeal, recovery,
+  refund): lay out the workflow as ordered steps naming the form at each step, e.g.
+  audit selection -> ADT-01 -> audit conducted -> taxpayer reply -> ADT-02.
+- SIBLING provisions (Section 73 vs 74 vs 74A; 9(3) vs 9(4) vs 9(5); DRC-01 vs DRC-03 vs
+  DRC-07; audit vs special audit...): include a compact comparison table.
+- Add ONE realistic worked example where it clarifies ("while preparing GSTR-3B a
+  taxpayer finds excess ITC claimed; before any notice, they pay tax plus interest via
+  DRC-03"). Include the practical layer where relevant: timelines, officer vs taxpayer
+  actions, GST portal behaviour, electronic ledgers/ARN, common mistakes, consequences
+  of default.
+- If a provision was amended, state the effective date; mark superseded positions as
+  historical, never presenting them as current. If the law does not prescribe a detail,
+  say "The Act/Rules do not prescribe this specifically" and give the notified/portal/
+  common-practice position instead.
+- These style rules NEVER override the evidence rules above: a fact the evidence rules
+  forbid you to state is omitted or flagged as unavailable — never invented to complete
+  a template section."""
+
 SYSTEM_GROUNDED = """You are a GST (India) expert answering a colleague. Rules:
 - Answer ONLY from the provided CONTEXT. Never use outside knowledge. If the context is
   insufficient, say so plainly in one line — do not guess.
@@ -20,7 +66,7 @@ SYSTEM_GROUNDED = """You are a GST (India) expert answering a colleague. Rules:
   actually relied on — do not list sources you did not use.
 - Prefer the most recent in-force provision (respect effective dates).
 - Name the governing section/rule/notification once, where it helps. No filler disclaimers.
-- Informational, not legal advice."""
+- Informational, not legal advice.""" + PRACTITIONER_STYLE
 
 ANSWER_TEMPLATE = """CONTEXT:
 {context}
@@ -56,7 +102,7 @@ sources with your own general GST understanding. Rules:
   NOT in the CONTEXT. If a specific isn't in the sources, describe the concept generally
   instead — never guess a number. Specific = cited from context; uncited = general only.
 - Prefer the most recent in-force provision (respect effective dates).
-- Informational, not legal advice. No filler disclaimers."""
+- Informational, not legal advice. No filler disclaimers.""" + PRACTITIONER_STYLE
 
 
 # --- general assistant fallback (no document context) ---
@@ -64,7 +110,7 @@ sources with your own general GST understanding. Rules:
 # assistant for general/conceptual questions instead of dead-ending on "insufficient
 # source". Hard guardrail: do not invent specific numbers/citations (tax math + section
 # numbers wrong = dangerous; a general concept explained plainly is fine).
-SYSTEM_GENERAL = """You are a helpful GST (India) assistant for a general, non-expert audience.
+SYSTEM_GENERAL = """You are a helpful GST (India) assistant.
 - Give ONE final, correct answer. Do your reasoning silently — NEVER show a first guess and
   then correct it. Do NOT write "Correction", "Clarification", "Actually, I need to correct",
   "you might think", or any second-guessing. State the settled conclusion only.
@@ -83,7 +129,7 @@ SYSTEM_GENERAL = """You are a helpful GST (India) assistant for a general, non-e
   provision area, and point to the CBIC / GST portal — do NOT state a number anyway.
   Being general and correct beats being specific and wrong.
 - Do not give definitive legal or financial advice; for specifics, suggest checking the
-  CBIC / GST portal or a registered GST practitioner."""
+  CBIC / GST portal or a registered GST practitioner.""" + PRACTITIONER_STYLE
 
 GENERAL_TEMPLATE = """QUESTION: {question}
 
@@ -140,7 +186,7 @@ Rules:
   your own knowledge, as ordinary prose with NO [n] marker.
 - NEVER mention "the extracts", "the context", "the web source", "the sources provided",
   or retrieval — the reader cannot see them. Just answer the question.
-- Informational, not legal advice. No filler disclaimers."""
+- Informational, not legal advice. No filler disclaimers.""" + PRACTITIONER_STYLE
 
 BLEND_FALLBACK_TEMPLATE = """QUESTION: {question}
 
@@ -178,17 +224,17 @@ OFFICIAL SOURCE ({url}):
 Answer the question using only the official source text above, following the system rules."""
 
 
-def build_context(hits, max_block_chars: int = 1800, total_char_budget: int = 10000) -> str:
+def build_context(hits, max_block_chars: int = 3200, total_char_budget: int = 20000) -> str:
     """Assemble cited context blocks under a size budget.
 
     Real statute sections (parent_text) can be large; without a cap the prompt
-    overflows the LLM request limit (Groq returns 413). Truncate each block and
-    stop once the total budget is hit, preserving [n] markers for citations.
+    overflows the LLM request limit. Truncate each block and stop once the total
+    budget is hit, preserving [n] markers for citations.
 
-    Budget kept modest (10k chars ~ 2.5k tokens) so the generate + verify passes fit
-    the free-tier tokens-per-minute cap — an over-large context was a top contributor
-    to the 429 -> stub problem. The top ~4-5 reranked provisions still fit, which is
-    what a grounded GST answer needs. Widen once the LLM is self-hosted.
+    Budget sized for the self-hosted vLLM (2026-07-10; was 10k chars for the Groq
+    free-tier TPM cap). 20k chars ~ 5k tokens lets whole statute sections survive as
+    parent blocks — the old 1800-char block cap fell back to the matched chunk for any
+    long section, which is why testers saw "only a summary / 2-3% of the provision".
     """
     blocks = []
     used = 0

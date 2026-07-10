@@ -52,26 +52,29 @@ ABBREV = {
 
 # Multi-token forms that the word-boundary regex won't catch alone (6.P).
 # Matched before the single-word pass; order matters (longer first).
-# `[-\s]0*` tolerates BOTH the separator (space or hyphen) AND a leading zero, so a
-# user's "GSTR 01" / "GSTR-09" / "DRC 01" map to the corpus spelling "GSTR-1" /
-# "GSTR-9" / "DRC-01". The canonical hyphenated token inside the gloss is what the
-# sparse + dense search then matches against the corpus (this was the #1 cause of
-# "form is in the corpus but the bot abstained" — e.g. DRC-01, REG-03, GSTR-1).
+# `[-\s]*0*` tolerates the separator in ANY shape — space, hyphen, both, or none — AND a
+# leading zero, so a user's "GSTR 01" / "GSTR -1" / "GSTR-09" / "GSTR01" / "DRC 01" all
+# map to the corpus spelling "GSTR-1" / "GSTR-9" / "DRC-01". (Was `[-\s]` = exactly one
+# separator char: the tester input "GSTR -1" — space THEN hyphen — slipped through and
+# abstained while "GSTR-1" answered. 2026-07-10.) The canonical hyphenated token inside
+# the gloss is what the sparse + dense search then matches against the corpus (this was
+# the #1 cause of "form is in the corpus but the bot abstained").
 _MULTI_TOKEN_ABBREV: list[tuple[re.Pattern, str]] = [
-    (re.compile(r"\bGSTR[-\s]0*9C\b", re.I), "GSTR-9C (annual audit reconciliation statement)"),
-    (re.compile(r"\bGSTR[-\s]0*9\b", re.I), "GSTR-9 (annual return)"),
-    (re.compile(r"\bGSTR[-\s]0*3B\b", re.I), "GSTR-3B (monthly self-assessed summary return)"),
-    (re.compile(r"\bGSTR[-\s]0*2B\b", re.I), "GSTR-2B (auto-drafted ITC statement)"),
-    (re.compile(r"\bGSTR[-\s]0*2A\b", re.I), "GSTR-2A (auto-drafted purchase details)"),
-    (re.compile(r"\bGSTR[-\s]0*1\b", re.I), "GSTR-1 (outward supplies return)"),
-    (re.compile(r"\bCMP[-\s]0*8\b", re.I), "CMP-08 (composition scheme quarterly statement)"),
+    (re.compile(r"\bGSTR[-\s]*0*9C\b", re.I), "GSTR-9C (annual audit reconciliation statement)"),
+    (re.compile(r"\bGSTR[-\s]*0*9\b", re.I), "GSTR-9 (annual return)"),
+    (re.compile(r"\bGSTR[-\s]*0*3B\b", re.I), "GSTR-3B (monthly self-assessed summary return)"),
+    (re.compile(r"\bGSTR[-\s]*0*2B\b", re.I), "GSTR-2B (auto-drafted ITC statement)"),
+    (re.compile(r"\bGSTR[-\s]*0*2A\b", re.I), "GSTR-2A (auto-drafted purchase details)"),
+    (re.compile(r"\bGSTR[-\s]*0*1\b", re.I), "GSTR-1 (outward supplies return)"),
+    (re.compile(r"\bCMP[-\s]*0*8\b", re.I), "CMP-08 (composition scheme quarterly statement)"),
     (re.compile(r"\be[-\s]way\s+bill\b", re.I), "e-way bill (electronic waybill for goods transport)"),
-    (re.compile(r"\bDRC[-\s]0*1\b", re.I), "DRC-01 (summary of show cause notice of demand)"),
-    (re.compile(r"\bDRC[-\s]0*3\b", re.I), "DRC-03 (voluntary tax payment form)"),
-    (re.compile(r"\bDRC[-\s]0*7\b", re.I), "DRC-07 (summary of demand order)"),
-    (re.compile(r"\bREG[-\s]0*1\b", re.I), "REG-01 (registration application)"),
-    (re.compile(r"\bREG[-\s]0*3\b", re.I), "REG-03 (notice seeking clarification on registration)"),
-    (re.compile(r"\bPMT[-\s]0*6\b", re.I), "PMT-06 (electronic cash-ledger payment challan)"),
+    (re.compile(r"\bDRC[-\s]*0*1\b", re.I), "DRC-01 (summary of show cause notice of demand)"),
+    (re.compile(r"\bDRC[-\s]*0*3\b", re.I), "DRC-03 (voluntary tax payment form)"),
+    (re.compile(r"\bDRC[-\s]*0*7\b", re.I), "DRC-07 (summary of demand order)"),
+    (re.compile(r"\bREG[-\s]*0*1\b", re.I), "REG-01 (registration application)"),
+    (re.compile(r"\bREG[-\s]*0*3\b", re.I), "REG-03 (notice seeking clarification on registration)"),
+    (re.compile(r"\bPMT[-\s]*0*6\b", re.I), "PMT-06 (electronic cash-ledger payment challan)"),
+    (re.compile(r"\bITC[-\s]*0*4\b", re.I), "ITC-04 (job work goods movement statement)"),
 ]
 
 # "u/s 74" / "u/s74" -> the search text needs the corpus spelling "section 74"; the bare
@@ -126,16 +129,16 @@ _CONCEPT_PROVISION: list[tuple[re.Pattern, str | None, str | None]] = [
     (re.compile(r"\b(due date(?:s)?[^.]*return|when[^.]*file[^.]*return)", re.I), "39", "61"),
     (re.compile(r"\b(threshold[^.]*regist|who\s+(?:must|needs? to)\s+register|types? of registration)", re.I), "22", None),
     (re.compile(r"\breverse charge (?:mechanism)?\b(?![^.]*e-?commerce)", re.I), "9(3)", None),
-    (re.compile(r"\b(annual return[^.]*late fee|gstr[-\s]?9c?[^.]*late fee|late fee[^.]*gstr[-\s]?9)\b", re.I), "47", "80"),
+    (re.compile(r"\b(annual return[^.]*late fee|gstr[-\s]*9c?[^.]*late fee|late fee[^.]*gstr[-\s]*9)\b", re.I), "47", "80"),
     # Late fee for ANY return/statement filing delay → §47 (levy of late fee). The
     # GSTR-9 anchor above didn't cover "late fee for delay in filing GSTR-1", which
     # fell to the general tier and answered from model memory (Q11, 2026-07-06).
     (re.compile(r"\blate[-\s]?fees?\b[^.?]{0,60}\b(?:gstr|returns?|statements?|filing|furnish\w*|delay\w*)"
-                r"|\b(?:gstr[-\s]?\d\w*|returns?|filing|furnish\w*)[^.?]{0,60}\blate[-\s]?fees?\b", re.I), "47", None),
+                r"|\b(?:gstr[-\s]*\d\w*|returns?|filing|furnish\w*)[^.?]{0,60}\blate[-\s]?fees?\b", re.I), "47", None),
     # GSTR-1 = "details of outward supplies" u/s 37 — the form name never appears in the
     # bare Act, so without the anchor dense retrieval must bridge the vocabulary gap.
     # \b after 0*1 keeps GSTR-10/-11 from matching.
-    (re.compile(r"\bgstr[-\s]?0*1\b", re.I), "37", None),
+    (re.compile(r"\bgstr[-\s]*0*1\b", re.I), "37", None),
     (re.compile(r"\binterest\s+on\s+(?:late|delayed)\s+payment\b", re.I), "50", None),
     # Anchors added from the 68-question batch failure set (RC-7, docs/analysis_report.md).
     # §7 re-enabled: check_corpus_coverage now shows s7 present in store + graph.
@@ -146,12 +149,19 @@ _CONCEPT_PROVISION: list[tuple[re.Pattern, str | None, str | None]] = [
     (re.compile(r"\bsummary assessment\b", re.I), "64", None),
     (re.compile(r"\bscrutiny of returns?\b", re.I), "61", None),
     (re.compile(r"\b(e[-\s]?commerce|electronic commerce)\b", re.I), "52", None),
-    (re.compile(r"\b(annual return|gstr[-\s]?0*9c?\b)", re.I), "44", "80"),
-    (re.compile(r"\bgstr[-\s]?0*3b\b", re.I), "39", "61"),
+    (re.compile(r"\b(annual return|gstr[-\s]*0*9c?\b)", re.I), "44", "80"),
+    (re.compile(r"\bgstr[-\s]*0*3b\b", re.I), "39", "61"),
     # DRC-01/02/07/08 demand notices → Rule 142. DRC-03 deliberately excluded: "how to
     # pay via DRC-03" must keep its procedural route (a named rule suppresses it).
-    (re.compile(r"\b(drc[-\s]?0*(?:1[ab]?|2|7|8)\b|demand and recovery (form|series)|show[-\s]?cause notice)\b", re.I), None, "142"),
+    (re.compile(r"\b(drc[-\s]*0*(?:1[ab]?|2|7|8)\b|demand and recovery (form|series)|show[-\s]?cause notice)\b", re.I), None, "142"),
     (re.compile(r"\b(arn\b|acknowledg[e]?ment reference number)\b", re.I), "25", "8"),
+    # Job work: ITC-04 (goods sent to / received from a job worker) is prescribed by Rule
+    # 45(3); the time limits to bring goods back live in §143. Tester battery 2026-07-10
+    # asked both ("due date to report ITC 04", "limit for job worker to return goods") and
+    # the bot once cited Rule 55(3) instead of 45(3) — the anchor points retrieval at the
+    # governing pair so the right rule outranks the merely phrase-similar one.
+    (re.compile(r"\bitc[-\s]*0*4\b", re.I), "143", "45"),
+    (re.compile(r"\bjob[-\s]?work(?:er)?\b[^.?]*\b(return|bring|receive|sent|supply|time[-\s]?limit|limit)\b", re.I), "143", "45"),
     # NOTE: the old "what is GST" → §9 anchor is GONE (owner call, 2026-07-06): grounding
     # the bare conceptual ask in the charging section produced §9 levy trivia instead of
     # an explanation. router.is_broad_conceptual now routes it to the general tier.
