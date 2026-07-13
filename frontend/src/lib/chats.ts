@@ -77,6 +77,23 @@ interface ServerChats {
   deleted: Record<string, number>;
 }
 
+/** Change check for the live poll: same (id, lastAt, turn count) in the same order
+ *  means the merge produced nothing new — the caller returns the OLD array so React
+ *  state identity is preserved and the persist/PUT effect does NOT fire on every
+ *  poll tick (otherwise each client would re-upload all chats every few seconds). */
+function sameChats(a: Chat[], b: Chat[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].id !== b[i].id ||
+      lastAt(a[i]) !== lastAt(b[i]) ||
+      a[i].turns.length !== b[i].turns.length
+    )
+      return false;
+  }
+  return true;
+}
+
 async function fetchServerChats(): Promise<ServerChats> {
   const r = await fetch("/chats");
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -178,30 +195,41 @@ export function useChats() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  // pull the shared server history on mount AND whenever the window regains focus
-  // (throttled), so a chat made on one device shows up on another that is already
-  // open — not only after a reload. Failure = not logged in / offline -> local-only.
+  // pull the shared server history on mount, on focus, AND on a light poll while
+  // the tab is visible — so a question asked on one device shows up on another
+  // within seconds ("live"), not only after an alt-tab or reload. The question
+  // turn reaches the server ~0.8s after it is asked (drafts are filtered but the
+  // user turn is PUT immediately); the answer follows when it completes. An
+  // in-flight local stream is never clobbered: merge keeps the most recently
+  // touched copy per chat, and the streaming device's copy is always fresher.
+  // Failure = not logged in / offline -> local-only.
   useEffect(() => {
     let last = 0;
     const sync = () => {
-      if (Date.now() - last < 10_000) return; // focus events can burst
+      if (Date.now() - last < 4_000) return; // focus events burst; the poll sets the pace
       last = Date.now();
       fetchServerChats()
         .then(({ chats: server, deleted }) => {
           if (server.length || Object.keys(deleted).length) {
             setChats((prev) => {
               const next = mergeChats(prev, server, deleted);
-              return next.length ? next : [newChat()];
+              if (!next.length) return [newChat()];
+              return sameChats(prev, next) ? prev : next;
             });
           }
         })
         .catch(() => {});
     };
     sync();
+    const poll = setInterval(
+      () => document.visibilityState === "visible" && sync(),
+      5_000,
+    );
     const onVis = () => document.visibilityState === "visible" && sync();
     window.addEventListener("focus", sync);
     document.addEventListener("visibilitychange", onVis);
     return () => {
+      clearInterval(poll);
       window.removeEventListener("focus", sync);
       document.removeEventListener("visibilitychange", onVis);
     };
