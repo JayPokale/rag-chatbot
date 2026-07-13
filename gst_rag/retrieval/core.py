@@ -160,6 +160,38 @@ def _prefer_subsection(store, ids: list[str], sub: str) -> list:
 _DEFINITIONAL = re.compile(
     r"\b(what\s+is|what'?s|explain|meaning\s+of|tell\s+me\s+about|describe)\b", re.I)
 
+# the query explicitly asks for JUDICIAL treatment — the trigger for the case-law
+# graph leg on the standard path (deep/multi_hop always runs it).
+_CASELAW_Q = re.compile(
+    r"\b(case\s*-?\s*laws?|judg\w+|rulings?|precedents?|tribunal|court|"
+    r"advance\s+ruling|aar|aaar|cestat)\b", re.I)
+
+
+def _case_law_hits(seed_keys, cfg) -> list[RetrievalHit]:
+    """Case chunks citing the seed provisions, ranked by ANCHOR INTERSECTION
+    (a case citing several of the seeds beats a case citing one — the hub degree
+    of a popular section alone is thousands of cases). Fetched from the REFERENCE
+    index with origin='reference' so the statute-first soft preference and the UI
+    labelling apply unchanged. Inert (empty) until scripts/build_case_graph.py
+    has produced case_graph.json."""
+    if not seed_keys or not cfg.p("retrieval", "case_graph", default=True):
+        return []
+    try:
+        from ..graph.case_graph import get_case_graph
+        from ..vectorstore import get_ref_store
+        g = get_case_graph()
+        ref = get_ref_store()
+        if g is None or ref is None:
+            return []
+        limit = int(cfg.p("retrieval", "case_graph_limit", default=6))
+        ids = g.cases_for(seed_keys, limit=limit)
+        if not ids:
+            return []
+        return [h.model_copy(update={"origin": "reference"}) for h in ref.get_by_ids(ids)]
+    except Exception as e:
+        log.debug("case-law leg skipped: %s", e)
+        return []
+
 
 def _merge_named_provisions(qa, hits: list[RetrievalHit]) -> tuple[list[RetrievalHit], int]:
     """Prepend EVERY chunk of each explicitly-named provision (graph fetch) that the
@@ -291,6 +323,18 @@ def retrieve(
         n_named = 0
         if qa is not None and cfg.p("retrieval", "named_provision_fetch", default=False):
             hits, n_named = _merge_named_provisions(qa, hits)
+        # case-law leg: when the query ASKS for judicial treatment ("case law on
+        # blocked credit u/s 17(5)"), fetch the cases citing the named provisions
+        # as rerank candidates — same score-everything-displace-nothing contract
+        # as the named fetch. Dense recall alone rarely surfaces the right
+        # judgment: headnotes paraphrase facts, not the statute's words.
+        if _CASELAW_Q.search(query):
+            extra = _case_law_hits(sorted(_named_keys(qa)), cfg)
+            have = {h.chunk.chunk_id for h in hits}
+            extra = [e for e in extra if e.chunk.chunk_id not in have]
+            if extra:
+                hits = extra + hits
+                n_named += len(extra)
         hits = colbert_rerank(rerank_q, hits)
         base_cand = int(cfg.p("retrieval", "rerank_candidates", default=12))
         ranked = _reference_preference(
@@ -353,6 +397,12 @@ def retrieve(
     new_ids = [cid for cid in graph.neighbors(seeds, hops=hops) if cid not in picked]
     for nh in get_store().get_by_ids(new_ids[:20]):
         picked.setdefault(nh.chunk.chunk_id, nh)
+    # case-law leg: the statute graph above never reaches judgments; pull the
+    # cases citing the seed set too (anchor-intersection ranked — a case citing
+    # several seed provisions outranks a hub case citing one), so a multi-hop
+    # answer can lean on the judgment interpreting the provisions it traverses.
+    for ch_hit in _case_law_hits(sorted(seeds), cfg):
+        picked.setdefault(ch_hit.chunk.chunk_id, ch_hit)
     # final rerank against the FULL query — score the WHOLE picked pool (the named
     # full-provision fetch can exceed the default candidate window; truncating it
     # would silently drop the guaranteed chunks) — then cap per provision so the

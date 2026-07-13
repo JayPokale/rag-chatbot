@@ -40,6 +40,15 @@ retrieval:
   colbert_top_n: 30         # pool size handed to the cross-encoder after ColBERT
   graph_hops: 2             # cross-ref expansion depth
   graph_chunks_per_node: 3  # max chunk_ids returned per provision node (4.2)
+  case_graph: true          # case-law citation leg: rank the reference index's cases
+                            #   by how many seed provisions they cite (anchor
+                            #   intersection) and fetch their headnote/HELD chunks as
+                            #   rerank candidates. Runs on multi_hop always; on the
+                            #   standard path only when the query asks for judicial
+                            #   treatment ("case law", "judgment", "ruling"...).
+                            #   INERT until scripts/build_case_graph.py has written
+                            #   case_graph.json (next to the reference qdrant).
+  case_graph_limit: 6       # max cases fetched per query by the citation leg
   hyde_variants: 1          # multi-HyDE: number of hypothetical passages per query.
                             #   1 = classic (one cached call); >1 adds temperature
                             #   variants for recall — N extra LLM calls, default 1.

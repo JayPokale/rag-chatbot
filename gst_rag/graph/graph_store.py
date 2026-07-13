@@ -205,7 +205,9 @@ class GraphStore:
                 frontier = nxt - visited
                 visited |= nxt
             out: list[str] = []
-            for n in visited:
+            # sorted: set iteration is salted per-process, and the caller truncates
+            # ([:20]) — unsorted, WHICH neighbor chunks survive changed per restart.
+            for n in sorted(visited):
                 ids = self._node_chunk.get(n, [])
                 out.extend(ids[:per_node])
             return out
@@ -222,7 +224,7 @@ class GraphStore:
                 for r in res:
                     cids = r["cids"] or []
                     out_set.update(cids[:per_node])
-        return list(out_set)
+        return sorted(out_set)  # deterministic under the caller's truncation
 
     def _ensure_schema(self) -> None:
         """Uniqueness constraint (+ implicit index) on Provision.key so MERGE is fast
