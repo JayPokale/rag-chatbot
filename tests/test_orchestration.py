@@ -317,6 +317,7 @@ def test_model_id_non_groq_provider_resolves_foreign_literals(monkeypatch):
     """2026-07-07 regression: on a self-hosted vLLM (LLM_BASE_URL), web_summarize's Groq
     literal 'qwen/qwen3.6-27b' 404'd -> stub -> the web tier shipped raw page dumps.
     Foreign per-task literals must resolve to the provider's own model."""
+    from gst_rag.config import get_settings
     from gst_rag.llm.client import LLMClient
 
     for var in ("COEFT_API_KEY", "GST_SINGLE_MODEL", "GROQ_API_KEY", "GROQ_API_KEY_2",
@@ -326,10 +327,18 @@ def test_model_id_non_groq_provider_resolves_foreign_literals(monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "sk-x")
     monkeypatch.setenv("LLM_MODEL", "Qwen/Qwen3.6-27B-FP8")
     monkeypatch.setenv("LLM_MODEL_SMALL", "Qwen/Qwen3.6-27B-FP8")
-    c = LLMClient()
-    assert c._model_id("qwen/qwen3.6-27b") == "Qwen/Qwen3.6-27B-FP8"  # foreign -> own
-    assert c._model_id("qwen36") == "Qwen/Qwen3.6-27B-FP8"            # alias too
-    assert c._model_id("primary") == "Qwen/Qwen3.6-27B-FP8"
+    # LLM_* flow through the lru_cached Settings, unlike the key vars (raw os.getenv):
+    # whatever env the FIRST test cached is what the client sees. Locally that cache
+    # holds .env's Qwen values (passed by coincidence); on CI it holds bare defaults
+    # (red since the test was born). Re-snapshot around the test.
+    get_settings.cache_clear()
+    try:
+        c = LLMClient()
+        assert c._model_id("qwen/qwen3.6-27b") == "Qwen/Qwen3.6-27B-FP8"  # foreign -> own
+        assert c._model_id("qwen36") == "Qwen/Qwen3.6-27B-FP8"            # alias too
+        assert c._model_id("primary") == "Qwen/Qwen3.6-27B-FP8"
+    finally:
+        get_settings.cache_clear()  # don't leak this test's env snapshot to later tests
 
 
 def test_keyless_selfhosted_vllm_is_real(monkeypatch):
