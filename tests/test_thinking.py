@@ -67,3 +67,49 @@ def test_strip_think():
     assert _strip_think("<think>chain</think>Answer.") == "Answer."
     assert _strip_think("<think>cut off mid thought") == ""   # unclosed -> dropped
     assert _strip_think("plain answer") == "plain answer"
+
+
+def test_strip_think_orphan_close():
+    """vLLM's Qwen template PREFILLS '<think>' into the prompt when thinking is on,
+    so the completion arrives tagless at the front: 'reasoning…</think>answer'.
+    This exact shape shipped a full chain-of-thought to a tester (2026-07-13)."""
+    assert _strip_think("Here's a thinking process: blah.</think>Answer.") == "Answer."
+    assert _strip_think("reasoning only</think>") == ""
+
+
+def _gen(tokens, finish=None):
+    """Token generator whose return value (finish_reason) lands in StopIteration,
+    mirroring _post_stream's contract."""
+    yield from tokens
+    return finish
+
+
+def test_iter_answer_tokens_suppresses_prefilled_reasoning():
+    from gst_rag.llm.client import _iter_answer_tokens
+
+    toks = ["step 1 ", "step 2</think>\n", "Ans", "wer."]
+    assert "".join(_iter_answer_tokens(_gen(toks, "stop"))) == "Answer."
+
+
+def test_iter_answer_tokens_drops_truncated_reasoning():
+    # budget died mid-reasoning (finish=length, no </think>): blank beats leaked CoT
+    from gst_rag.llm.client import _iter_answer_tokens
+
+    toks = ["Here's a thinking process: ", "analyze the question", " …I'll refine"]
+    assert "".join(_iter_answer_tokens(_gen(toks, "length"))) == ""
+
+
+def test_iter_answer_tokens_flushes_parser_mode_answer():
+    # reasoning-parser endpoints put the trace in .reasoning_content; .content is a
+    # pure tagless answer -> flushed whole at stream end, not dropped
+    from gst_rag.llm.client import _iter_answer_tokens
+
+    toks = ["The threshold ", "is unchanged."]
+    assert "".join(_iter_answer_tokens(_gen(toks, "stop"))) == "The threshold is unchanged."
+
+
+def test_iter_answer_tokens_handles_fully_tagged_output():
+    from gst_rag.llm.client import _iter_answer_tokens
+
+    toks = ["<think>chain", " of thought</think>", "Hi", " there"]
+    assert "".join(_iter_answer_tokens(_gen(toks, "stop"))) == "Hi there"

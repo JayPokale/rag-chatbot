@@ -54,14 +54,69 @@ def thinking_on() -> bool:
 
 
 def _strip_think(text: str) -> str:
-    """Drop a Qwen <think>…</think> reasoning block, leaving only the answer. Handles an
-    unclosed block (budget cut mid-think) by dropping from the tag to the end."""
-    if not text or "<think>" not in text.lower():
+    """Drop a Qwen <think>…</think> reasoning block, leaving only the answer.
+
+    Three shapes, all observed live:
+    - tagged block in the output -> remove it;
+    - unclosed <think> (budget died mid-think) -> drop from the tag to the end;
+    - ORPHAN </think> with no opening tag: vLLM's Qwen template with
+      enable_thinking=true PREFILLS '<think>' into the prompt, so the completion
+      arrives as 'reasoning…</think>answer' — tagless at the front (this is how a
+      full chain-of-thought shipped to a tester as the answer, 2026-07-13). Drop
+      everything through the close tag."""
+    if not text:
+        return text
+    low = text.lower()
+    if "<think>" not in low and "</think>" not in low:
         return text
     cleaned = _THINK_BLOCK_RE.sub("", text)
-    if "<think>" in cleaned.lower():
+    low = cleaned.lower()
+    if "<think>" in low:
         cleaned = _THINK_OPEN_RE.sub("", cleaned)
+    elif "</think>" in low:
+        cleaned = cleaned[low.find("</think>") + len("</think>"):]
     return cleaned.strip()
+
+
+def _iter_answer_tokens(gen):
+    """Filter a thinking-mode token stream down to ANSWER tokens. The reasoning
+    phase (tagless when the template prefilled '<think>' — see _strip_think) is
+    buffered, never yielded, and the stream goes live at '</think>'.
+
+    If the tag never arrives, `gen`'s return value (finish_reason, via
+    StopIteration) disambiguates the two tagless cases:
+    - finish 'length': the budget died mid-reasoning — DROP the buffer. A blank
+      answer beats shipping raw chain-of-thought to a tester (observed live).
+    - otherwise: a reasoning-parser endpoint put the trace in .reasoning_content
+      and .content was pure answer — flush the tag-stripped buffer."""
+    buf, live = "", False
+    finish = None
+    it = iter(gen)
+    while True:
+        try:
+            tok = next(it)
+        except StopIteration as s:
+            finish = s.value
+            break
+        if live:
+            yield tok
+            continue
+        buf += tok
+        low = buf.lower()
+        end = low.find("</think>")
+        if end >= 0:
+            live = True
+            rest = buf[end + len("</think>"):].lstrip("\n")
+            if rest:
+                yield rest
+    if not live and buf:
+        if finish == "length":
+            log.warning("thinking stream truncated mid-reasoning (%d chars buffered, "
+                        "no </think>); dropping the trace", len(buf))
+            return
+        out = _strip_think(buf)
+        if out:
+            yield out
 
 
 def _is_reasoning_model(model_id: str) -> bool:
@@ -272,9 +327,10 @@ class LLMClient:
         msgs.append({"role": "user", "content": prompt})
         mid = self._model_id(model)
         msgs = self._apply_thinking(msgs, mid)   # /think or /no_think for reasoning models
-        # thinking needs headroom: reasoning eats the token budget before the answer starts.
+        # thinking needs headroom: reasoning eats the token budget before the answer
+        # starts (2048 proved too small — a broad question's trace consumed all of it).
         if thinking_on() and _is_reasoning_model(mid):
-            max_tokens = max(max_tokens, 2048)
+            max_tokens = max(max_tokens, 4096)
         # Circuit open -> skip the primary entirely and serve from the fallback chain until
         # the cooldown elapses (no fallbacks -> we still try the primary as a last resort).
         cb_open = time.monotonic() < self._cb_open_until
@@ -330,11 +386,16 @@ class LLMClient:
         msgs.append({"role": "user", "content": prompt})
         mid = self._model_id(model)
         msgs = self._apply_thinking(msgs, mid)
-        if thinking_on() and _is_reasoning_model(mid):
-            max_tokens = max(max_tokens, 2048)
+        thinking = thinking_on() and _is_reasoning_model(mid)
+        if thinking:
+            # reasoning is generated BEFORE the answer out of the same budget; 2048
+            # was fully eaten by the trace on a broad question (leaked to a tester)
+            max_tokens = max(max_tokens, 4096)
         try:
-            yield from self._post_stream(self.base_url, self.api_key, mid,
-                                         msgs, temperature, max_tokens, self._reff(mid), self._verify)
+            gen = self._post_stream(self.base_url, self.api_key, mid,
+                                    msgs, temperature, max_tokens, self._reff(mid), self._verify)
+            # thinking mode: suppress the reasoning phase; only answer tokens stream
+            yield from (_iter_answer_tokens(gen) if thinking else gen)
         except Exception as e:  # pragma: no cover
             log.error("LLM stream failed (%s); falling back to non-stream", e)
             try:
@@ -376,6 +437,7 @@ class LLMClient:
             verify=verify,
         ) as r:
             r.raise_for_status()
+            finish = None
             for line in r.iter_lines():
                 if not line or not line.startswith("data:"):
                     continue
@@ -383,11 +445,17 @@ class LLMClient:
                 if data == "[DONE]":
                     break
                 try:
-                    delta = _json.loads(data)["choices"][0]["delta"].get("content")
+                    choice = _json.loads(data)["choices"][0]
                 except (KeyError, IndexError, ValueError):
                     continue
+                if choice.get("finish_reason"):
+                    finish = choice["finish_reason"]
+                delta = (choice.get("delta") or {}).get("content")
                 if delta:
                     yield delta
+            # generator return value -> StopIteration.value; _iter_answer_tokens uses
+            # it to tell a truncated reasoning trace from a parser-split answer.
+            return finish
 
     @staticmethod
     def _content(resp_json: dict) -> str:
