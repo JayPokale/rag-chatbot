@@ -71,7 +71,7 @@ export function UserMessage({
             <Pencil className="size-3.5" />
           </button>
         )}
-        <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-sm text-brand-fg">
+        <div className="bubble-user max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md px-4 py-2.5 text-sm">
           {text}
         </div>
       </div>

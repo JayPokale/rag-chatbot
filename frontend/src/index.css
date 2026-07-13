@@ -50,6 +50,10 @@
   --shadow-card: 0 1px 2px oklch(0.2 0.05 278 / 5%), 0 4px 16px oklch(0.2 0.05 278 / 5%);
   --shadow-pop: 0 4px 12px oklch(0 0 0 / 8%), 0 16px 48px oklch(0.2 0.05 278 / 14%);
   --glow: oklch(0.54 0.19 278 / 7%);
+  /* user chat bubble: brand-TINTED surface, not solid brand — text selection uses
+     the global brand-tint ::selection, which is invisible on a solid-brand bg */
+  --bubble-user: color-mix(in oklch, var(--color-brand) 8%, var(--color-card));
+  --bubble-user-border: color-mix(in oklch, var(--color-brand) 25%, var(--color-border));
 
   /* syntax highlighting (highlight.js), tuned to the palette */
   --hl-comment: oklch(0.55 0.02 260);
@@ -84,6 +88,8 @@
   --shadow-card: 0 1px 2px oklch(0 0 0 / 24%), 0 8px 24px oklch(0 0 0 / 28%);
   --shadow-pop: 0 4px 16px oklch(0 0 0 / 35%), 0 24px 64px oklch(0 0 0 / 45%);
   --glow: oklch(0.71 0.16 278 / 6%);
+  --bubble-user: color-mix(in oklch, var(--color-brand) 15%, var(--color-card));
+  --bubble-user-border: color-mix(in oklch, var(--color-brand) 30%, var(--color-border));
 
   --hl-comment: oklch(0.62 0.02 260);
   --hl-keyword: oklch(0.75 0.15 300);
@@ -159,6 +165,12 @@
 
 @utility card-shadow { box-shadow: var(--shadow-card); }
 @utility pop-shadow { box-shadow: var(--shadow-pop); }
+
+@utility bubble-user {
+  background: var(--bubble-user);
+  border: 1px solid var(--bubble-user-border);
+  color: var(--color-foreground);
+}
 
 @utility shimmer-text {
   background: linear-gradient(100deg, var(--color-muted-foreground) 30%, var(--color-foreground) 50%, var(--color-muted-foreground) 70%);
