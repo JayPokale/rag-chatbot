@@ -1,5 +1,6 @@
+import { useCallback } from "react";
 import { ShieldCheck, Globe, BookOpen, Calculator, Receipt, RefreshCw } from "lucide-react";
-import type { Answer } from "@/lib/api";
+import type { Answer, Citation } from "@/lib/api";
 import type { DocRequest } from "@/components/DocumentViewer";
 import { Sources } from "@/components/Sources";
 import { Markdown } from "@/components/Markdown";
@@ -39,9 +40,17 @@ export function AnswerCard({
   const tag = ROUTE_TAG[answer.route];
   const time = formatTime(at);
 
+  // clicking a [n] marker in the body opens the same viewer as its reference chip
+  const openCitation = useCallback(
+    (c: Citation) => {
+      if (c.doc_id) onOpenDoc({ docId: c.doc_id, focusChunkId: c.chunk_id, label: c.label });
+    },
+    [onOpenDoc],
+  );
+
   return (
     <div className="group/answer w-full rounded-2xl border bg-card p-5 card-shadow sm:p-6">
-      <Markdown text={body} />
+      <Markdown text={body} citations={answer.citations} onCite={openCitation} />
 
       {note && (
         <p className="mt-3 whitespace-pre-wrap border-t pt-3 text-xs text-muted-foreground">

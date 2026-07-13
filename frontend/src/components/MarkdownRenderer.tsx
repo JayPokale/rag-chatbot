@@ -1,9 +1,10 @@
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { visit } from "unist-util-visit";
 import type { Root, Element, ElementContent } from "hast";
+import type { Citation } from "@/lib/api";
 import { CopyButton } from "@/components/CopyButton";
 
 /** Rehype plugin: wrap bare `[1]`-style citation markers in <sup class="citation">
@@ -82,14 +83,55 @@ const components: Components = {
  *  inline/fenced code with syntax highlighting, links. Memoised — final answers
  *  re-render for free while siblings (composer, trail) update around them.
  *  Loaded lazily via Markdown.tsx so the heavy remark/rehype/highlight pipeline
- *  stays out of the initial bundle. */
-export default memo(function MarkdownRenderer({ text }: { text: string }) {
+ *  stays out of the initial bundle.
+ *
+ *  With `citations`, each [n] superscript becomes a live marker: hover shows the
+ *  resolved citation label in a bubble (CSS tooltip via data-tip), click opens
+ *  the cited section. Streaming drafts pass no citations -> markers stay inert. */
+export default memo(function MarkdownRenderer({
+  text,
+  citations,
+  onCite,
+}: {
+  text: string;
+  citations?: Citation[];
+  onCite?: (c: Citation) => void;
+}) {
+  const comps = useMemo<Components>(() => {
+    if (!citations?.length) return components;
+    return {
+      ...components,
+      sup({ node, children }) {
+        const cls = (node?.properties?.className as string[] | undefined) ?? [];
+        if (!cls.includes("citation")) return <sup>{children}</sup>;
+        const c = citations.find((x) => x.marker === nodeText(node));
+        if (!c) return <sup className="citation">{children}</sup>;
+        const open =
+          c.doc_id && onCite ? () => onCite(c) : undefined;
+        return (
+          <sup className="citation">
+            <button
+              type="button"
+              className="cite-btn"
+              data-tip={c.label}
+              onClick={open}
+              disabled={!open}
+              aria-label={`Citation: ${c.label}`}
+            >
+              {children}
+            </button>
+          </sup>
+        );
+      },
+    };
+  }, [citations, onCite]);
+
   return (
     <div className="prose-chat text-[15px] leading-7 text-card-foreground">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight, rehypeCitations]}
-        components={components}
+        components={comps}
       >
         {text}
       </ReactMarkdown>

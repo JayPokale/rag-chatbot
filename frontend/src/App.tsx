@@ -386,7 +386,7 @@ export default function App() {
           {view === "about" ? (
             <About />
           ) : (
-          <div className="mx-auto w-full max-w-3xl px-4 py-6">
+          <div className="mx-auto w-full max-w-4xl px-4 py-6">
             {empty ? (
               <Home onPick={ask} />
             ) : (
@@ -467,7 +467,7 @@ export default function App() {
         {/* composer (hidden on the About view) */}
         {view === "chat" && (
           <div className="border-t bg-background/50 backdrop-blur-xl">
-            <div className="mx-auto w-full max-w-3xl px-4 py-4">
+            <div className="mx-auto w-full max-w-4xl px-4 py-4">
               <Composer
                 onSubmit={ask}
                 onStop={stop}
