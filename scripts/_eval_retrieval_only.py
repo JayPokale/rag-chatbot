@@ -62,7 +62,7 @@ for it in items:
 
 n = len(items)
 print(f"items: {n}")
-print(f"retrieval_hit@{K}: {hits_ok/n:.4f}   (baseline 0.85)")
+print(f"retrieval_hit@{K}: {hits_ok/n:.4f}   (baseline 0.94, 2026-06-13 corpus)")
 if prov_recalls:
     print(f"provision_recall@{K}: {sum(prov_recalls)/len(prov_recalls):.4f}   over {len(prov_recalls)} items")
 print(f"\nmisses ({len(misses)}):")

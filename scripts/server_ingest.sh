@@ -112,7 +112,9 @@ fi
 # if the LLM dies mid-run, affected docs are marked FAILED, never half-annotated.
 if [ "${CONTEXTUAL:-0}" = "1" ]; then
   export CONTEXTUAL_RETRIEVAL=true
-  export CONTEXTUAL_WORKERS="${CONTEXTUAL_WORKERS:-6}"
+  # 12 concurrent short calls: uvicorn is stopped during ingest, so the vLLM has the
+  # GPU to itself and batches these trivially; 6 was tuned for the throttled free tier
+  export CONTEXTUAL_WORKERS="${CONTEXTUAL_WORKERS:-12}"
 
   # --- Ingestion LLM = the on-cluster vLLM (Qwen2.5-14B-AWQ) by default ---
   # The per-chunk contextual calls run best against the local vLLM: free, fast, no cloud

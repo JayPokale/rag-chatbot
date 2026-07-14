@@ -121,7 +121,17 @@ def contextualize(chunks: list[Chunk], doc_head: str) -> int:
         return 0
 
     cache = _load_cache()
-    doc_head = (doc_head or "")[:1500]
+    # Doc-head budget: Anthropic's canonical prompt shows the model the WHOLE document;
+    # we cap it, but generously — the doc head is the SHARED PREFIX of every chunk call
+    # for that document, so vLLM's automatic prefix caching computes its KV once and
+    # every subsequent chunk call reuses it (order the prompt doc-first for this).
+    # 4000 chars ≈ 1k tokens: much better situating for long circulars at near-zero
+    # marginal prefill. Tune with CONTEXTUAL_DOC_HEAD.
+    try:
+        head_cap = max(500, int(os.getenv("CONTEXTUAL_DOC_HEAD", "4000")))
+    except ValueError:
+        head_cap = 4000
+    doc_head = (doc_head or "")[:head_cap]
     new_entries = 0
     attempts = 0
     failures = 0
