@@ -53,6 +53,71 @@ def test_definitions_always_kept_and_top_always_kept(monkeypatch):
     assert "c1" in ids and "c2" in ids
 
 
+# --- whole-section guarantee (generation.full_named_sections) ---
+
+class _QANamed:
+    sections = ["43A"]
+    rules: list = []
+
+
+def test_full_named_sections_appended_after_trim(monkeypatch):
+    """Named-provision chunks the trim dropped are appended in document order with
+    an inherited score floor — the §43A(2) 3-month rule must ride along."""
+    monkeypatch.setattr("gst_rag.pipeline.get_settings", lambda: _FakeS(mb=3, mr=0.0))
+    extras = [_hit(0.0, 10), _hit(0.0, 11)]
+    monkeypatch.setattr("gst_rag.pipeline._full_named_hits", lambda qa, have: extras)
+    hits = [_hit(1.0, 0), _hit(0.9, 1), _hit(0.8, 2), _hit(0.7, 3)]
+    out = _select_context_hits(hits, qa=_QANamed())
+    ids = [h.chunk.chunk_id for h in out]
+    assert ids == ["c0", "c1", "c2", "c10", "c11"]      # trim to 3, then the section
+    assert all(h.score == 0.8 for h in out[3:])          # zero scores inherit kept floor
+
+
+def test_full_named_sections_respects_total_cap(monkeypatch):
+    class _CapS(_FakeS):
+        def p(self, *keys, default=None):
+            if keys == ("generation", "full_section_max_blocks"):
+                return 4
+            return super().p(*keys, default=default)
+
+    monkeypatch.setattr("gst_rag.pipeline.get_settings", lambda: _CapS(mb=3, mr=0.0))
+    monkeypatch.setattr("gst_rag.pipeline._full_named_hits",
+                        lambda qa, have: [_hit(0.0, i) for i in range(10, 20)])
+    hits = [_hit(1.0, 0), _hit(0.9, 1), _hit(0.8, 2)]
+    out = _select_context_hits(hits, qa=_QANamed())
+    assert len(out) == 4                                  # 3 kept + room for exactly 1
+
+
+def test_full_named_hits_orders_and_dedups(monkeypatch):
+    from gst_rag.pipeline import _full_named_hits
+
+    def _mk(i, idx):
+        h = _hit(0.0, i)
+        h.chunk.chunk_index = idx
+        return h
+
+    fetched = {"c2": _mk(2, 7), "c3": _mk(3, 1)}
+    monkeypatch.setattr("gst_rag.retrieval.core._graph_ids_for",
+                        lambda g, k, per_node=None: (["c1", "c2", "c3"], ""))
+    monkeypatch.setattr("gst_rag.graph.get_graph", lambda: object())
+
+    class _Store:
+        def get_by_ids(self, ids):
+            return [fetched[i] for i in ids if i in fetched]
+
+    monkeypatch.setattr("gst_rag.vectorstore.get_store", lambda: _Store())
+    out = _full_named_hits(_QANamed(), have_ids={"c1"})   # c1 already in context
+    assert [h.chunk.chunk_id for h in out] == ["c3", "c2"]  # document order, c1 skipped
+
+
+def test_full_named_sections_noop_without_qa(monkeypatch):
+    monkeypatch.setattr("gst_rag.pipeline.get_settings", lambda: _FakeS(mb=3, mr=0.0))
+    monkeypatch.setattr("gst_rag.pipeline._full_named_hits",
+                        lambda qa, have: [_hit(0.0, 10)])
+    hits = [_hit(1.0, 0)]
+    assert len(_select_context_hits(hits, qa=None)) == 1  # guarantee gated on qa
+
+
 # --- citation faithfulness ---
 
 def test_shared_terms_counts_overlap():

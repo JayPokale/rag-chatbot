@@ -447,6 +447,35 @@ def _append_definitions(hits: list, qa) -> list:
         return hits  # never break the pipeline on definition errors
 
 
+def _full_named_hits(qa, have_ids: set) -> list:
+    """Every chunk of each explicitly-named provision that the trimmed context is
+    still missing, in document order. Ends the sub-clause lottery: a bare
+    'Section 43A?' ask reranked clauses (1)/(9)/(10) into context and answered
+    without the 3-month rule sitting in clause (2) (tester 2026-07-14). Fail-soft:
+    any error returns [] and the trimmed context ships as-is."""
+    secs = list(getattr(qa, "sections", []) or [])
+    rules = list(getattr(qa, "rules", []) or [])
+    if not (secs or rules):
+        return []
+    try:
+        from .graph import canon_ref, get_graph
+        from .retrieval.core import _graph_ids_for
+        from .vectorstore import get_store
+        keys = [canon_ref(f"section {n}") for n in secs] + [canon_ref(f"rule {n}") for n in rules]
+        graph, store = get_graph(), get_store()
+        fetch: list[str] = []
+        for key in keys:
+            ids, _sub = _graph_ids_for(graph, key)
+            fetch.extend(c for c in ids if c not in have_ids and c not in fetch)
+        if not fetch:
+            return []
+        out = store.get_by_ids(fetch)
+        out.sort(key=lambda h: (h.chunk.doc_id, h.chunk.chunk_index))
+        return out
+    except Exception:
+        return []
+
+
 def _select_context_hits(hits: list, qa=None) -> list:
     """Tier-1 context trim: feed the answer only the most relevant chunks. Drops the
     low-relevance tail (chunks below `generation.context_min_rel` x the top rerank score)
@@ -458,7 +487,12 @@ def _select_context_hits(hits: list, qa=None) -> list:
     Chunks of a provision the query EXPLICITLY names are exempt from the relevance
     floor: a subsection ask ("blocked credits u/s 17(5)") pins the exact-match chunk
     at boost height, which puts every sibling clause under the relative floor and trims
-    the context back to one fragment — the enumeration the user asked for needs them."""
+    the context back to one fragment — the enumeration the user asked for needs them.
+
+    WHOLE-SECTION guarantee (generation.full_named_sections): after the trim, every
+    remaining chunk of each explicitly-named provision is appended in document order
+    (up to full_section_max_blocks total) — the reranker choosing WHICH sub-clauses
+    of the asked section to keep is how the 3-month rule in §43A(2) went missing."""
     s = get_settings()
     max_blocks = int(s.p("generation", "context_max_blocks", default=5))
     min_rel = float(s.p("generation", "context_min_rel", default=0.0))
@@ -476,7 +510,21 @@ def _select_context_hits(hits: list, qa=None) -> list:
         reg = [h for h in reg
                if float(h.score) >= floor
                or (named and provision_key(h.chunk) in named)] or reg[:1]
-    return reg[:max_blocks] + defs
+    kept = reg[:max_blocks]
+    if qa is not None and s.p("generation", "full_named_sections", default=True):
+        cap = int(s.p("generation", "full_section_max_blocks", default=24))
+        room = cap - len(kept)
+        if room > 0:
+            extra = _full_named_hits(qa, {h.chunk.chunk_id for h in kept})[:room]
+            if extra:
+                # graph-fetched hits carry score=0.0 (scroll has no score); inherit
+                # the kept floor so downstream score consumers see sane values
+                floor_score = min((float(h.score) for h in kept), default=0.0)
+                for e in extra:
+                    if float(e.score) <= 0.0:
+                        e.score = floor_score
+                kept = kept + extra
+    return kept + defs
 
 
 def _crag_loop(hits: list, qa, r: Route, route_name: str) -> tuple[list, bool]:

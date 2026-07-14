@@ -241,6 +241,12 @@ generation:
   context_min_rel: 0.35     # drop a chunk scoring below this fraction of the TOP rerank
                             #   score (the relevance tail that bloats answers). The top hit
                             #   is always kept. 0.0 disables the floor.
+  full_named_sections: true # WHOLE-SECTION guarantee: after the trim, append every missing
+                            #   chunk of each provision the query names, in document order —
+                            #   letting the reranker pick sub-clauses of the ASKED section
+                            #   is how §43A(2)'s 3-month rule vanished (tester 2026-07-14).
+  full_section_max_blocks: 24  # total context cap when the guarantee fires (sections run
+                            #   4-35 chunks; 24 keeps prompts sane on multi-section asks)
   prune_citations: true     # drop a cited source whose text barely overlaps the answer
                             #   (the "wrong things referred" case) — conservative, never
                             #   removes the last remaining citation.

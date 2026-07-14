@@ -455,8 +455,12 @@ def _clean_secnum(n, path: str | None) -> str | None:
 
 @app.get("/section/{doc_id}/{chunk_id}")
 def section(doc_id: str, chunk_id: str) -> dict:
-    """One cited provision, with an LLM-cleaned title + body (raw passthrough if
-    the LLM is offline/throttled). Lazy + cached — see llm/section_render."""
+    """The cited provision IN FULL: every passage sharing the cited chunk's
+    section_path, stitched in document order — a reference to §43A shows all of
+    §43A, not just the sub-clause the retriever happened to cite (tester ask
+    2026-07-14: 'giving only a part of section'). Short renders get the LLM
+    title/body clean-up; long stitches pass through raw so the 1200-token
+    cleaner can't truncate the statute. Lazy + cached — see llm/section_render."""
     from ..llm.section_render import render_section
 
     doc = _get_document(doc_id)
@@ -467,8 +471,14 @@ def section(doc_id: str, chunk_id: str) -> dict:
         # provision (the Rule 31 casino clause) under every cite whose chunk the
         # old truncated scroll had dropped. A genuine miss is a 404.
         raise HTTPException(status_code=404, detail="Cited section not found in document.")
-    hint = sec.get("section_path") or sec.get("heading") or sec.get("section_number") or ""
-    r = render_section(sec.get("text", ""), hint)
+    path = sec.get("section_path")
+    parts = [s for s in secs if s.get("section_path") == path] if path else [sec]
+    text = "\n\n".join(p.get("text", "").strip() for p in parts if p.get("text"))
+    hint = path or sec.get("heading") or sec.get("section_number") or ""
+    if len(parts) == 1 or len(text) <= 4000:
+        r = render_section(text, hint)
+    else:
+        r = {"title": hint, "text": text, "generated": False}
     return {
         "doc_id": doc_id,
         "title": r["title"] or doc.get("title"),
