@@ -3,10 +3,11 @@
 @variant dark (&:where(.dark, .dark *));
 
 /* ─────────────────────────────────────────────────────────────────────────
-   GST RAG — design system v3 "calm sea". Relaxing low-chroma palette: seafoam
-   teal accent on warm paper (light) / deep ocean slate (dark). Soft, large
-   shadows; every interactive surface transitions; motion-first. The .dark
-   class on <html> flips everything.
+   GST RAG — design system v3.1 "lavender calm". Relaxing pastel palette:
+   soft periwinkle purple on a pale lavender wash (light) / deep indigo slate
+   with luminous lavender (dark) — ref: neumorphic smart-home screenshot,
+   2026-07-14. Soft, large shadows; every interactive surface transitions;
+   motion-first. The .dark class on <html> flips everything.
    ───────────────────────────────────────────────────────────────────────── */
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -31,78 +32,79 @@
   @keyframes breathe { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 }
 
-/* Light — warm paper + calm teal */
+/* Light — pale lavender wash + soft periwinkle purple (neumorphic-lavender ref,
+   screenshot 2026-07-14): pastel chroma, airy tinted background, floating cards */
 :root {
-  --color-background: oklch(0.982 0.005 110);
-  --color-foreground: oklch(0.27 0.018 230);
-  --color-card: oklch(0.995 0.003 110);
-  --color-card-foreground: oklch(0.27 0.018 230);
-  --color-muted: oklch(0.955 0.008 130);
-  --color-muted-foreground: oklch(0.5 0.02 220);
-  --color-accent: oklch(0.945 0.012 165);
-  --color-accent-foreground: oklch(0.27 0.018 230);
-  --color-secondary: oklch(0.96 0.006 130);
-  --color-secondary-foreground: oklch(0.32 0.015 230);
-  --color-border: oklch(0.9 0.008 140);
-  --color-input: oklch(0.9 0.008 140);
-  --color-ring: oklch(0.56 0.1 195);
-  --color-brand: oklch(0.56 0.1 195);
-  --color-brand-2: oklch(0.66 0.09 155);
-  --color-brand-fg: oklch(0.99 0.003 110);
+  --color-background: oklch(0.97 0.012 275);
+  --color-foreground: oklch(0.3 0.03 280);
+  --color-card: oklch(0.995 0.003 280);
+  --color-card-foreground: oklch(0.3 0.03 280);
+  --color-muted: oklch(0.945 0.014 275);
+  --color-muted-foreground: oklch(0.5 0.03 280);
+  --color-accent: oklch(0.935 0.022 280);
+  --color-accent-foreground: oklch(0.3 0.03 280);
+  --color-secondary: oklch(0.955 0.012 275);
+  --color-secondary-foreground: oklch(0.34 0.026 280);
+  --color-border: oklch(0.89 0.016 275);
+  --color-input: oklch(0.89 0.016 275);
+  --color-ring: oklch(0.6 0.13 285);
+  --color-brand: oklch(0.6 0.13 285);
+  --color-brand-2: oklch(0.68 0.1 260);
+  --color-brand-fg: oklch(0.99 0.003 280);
   --color-destructive: oklch(0.56 0.17 25);
   --color-success: oklch(0.58 0.13 155);
   --color-warning: oklch(0.65 0.12 80);
-  /* soft, wide, low-opacity — surfaces float instead of sitting in boxes */
-  --shadow-card: 0 1px 2px oklch(0.35 0.05 200 / 4%), 0 8px 24px oklch(0.35 0.05 200 / 6%);
-  --shadow-pop: 0 4px 12px oklch(0 0 0 / 6%), 0 20px 56px oklch(0.35 0.06 200 / 14%);
-  --glow: oklch(0.56 0.1 195 / 7%);
+  /* soft, wide, low-opacity, purple-tinted — surfaces float instead of sitting in boxes */
+  --shadow-card: 0 1px 2px oklch(0.35 0.06 280 / 4%), 0 8px 24px oklch(0.35 0.06 280 / 7%);
+  --shadow-pop: 0 4px 12px oklch(0 0 0 / 6%), 0 20px 56px oklch(0.35 0.08 280 / 15%);
+  --glow: oklch(0.6 0.13 285 / 8%);
   /* user chat bubble: brand-TINTED surface, not solid brand — text selection uses
      the global brand-tint ::selection, which is invisible on a solid-brand bg */
   --bubble-user: color-mix(in oklch, var(--color-brand) 8%, var(--color-card));
   --bubble-user-border: color-mix(in oklch, var(--color-brand) 22%, var(--color-border));
 
   /* syntax highlighting (highlight.js), tuned to the palette */
-  --hl-comment: oklch(0.55 0.02 220);
+  --hl-comment: oklch(0.55 0.02 280);
   --hl-keyword: oklch(0.5 0.13 300);
   --hl-string: oklch(0.5 0.11 160);
   --hl-number: oklch(0.55 0.12 60);
-  --hl-title: oklch(0.48 0.11 230);
-  --hl-attr: oklch(0.5 0.1 200);
+  --hl-title: oklch(0.48 0.12 270);
+  --hl-attr: oklch(0.5 0.1 230);
 }
 
-/* Dark — deep ocean slate + seafoam */
+/* Dark — deep indigo slate + luminous lavender */
 .dark {
-  --color-background: oklch(0.17 0.014 230);
-  --color-foreground: oklch(0.95 0.008 190);
-  --color-card: oklch(0.21 0.014 230);
-  --color-card-foreground: oklch(0.95 0.008 190);
-  --color-muted: oklch(0.25 0.014 230);
-  --color-muted-foreground: oklch(0.68 0.018 210);
-  --color-accent: oklch(0.27 0.018 220);
-  --color-accent-foreground: oklch(0.95 0.008 190);
-  --color-secondary: oklch(0.25 0.014 230);
-  --color-secondary-foreground: oklch(0.91 0.008 190);
-  --color-border: oklch(0.3 0.016 225);
-  --color-input: oklch(0.3 0.016 225);
-  --color-ring: oklch(0.77 0.09 182);
-  --color-brand: oklch(0.77 0.09 182);
-  --color-brand-2: oklch(0.79 0.08 150);
-  --color-brand-fg: oklch(0.17 0.014 230);
+  --color-background: oklch(0.175 0.02 275);
+  --color-foreground: oklch(0.95 0.01 280);
+  --color-card: oklch(0.215 0.022 275);
+  --color-card-foreground: oklch(0.95 0.01 280);
+  --color-muted: oklch(0.255 0.022 275);
+  --color-muted-foreground: oklch(0.7 0.022 278);
+  --color-accent: oklch(0.275 0.026 278);
+  --color-accent-foreground: oklch(0.95 0.01 280);
+  --color-secondary: oklch(0.255 0.022 275);
+  --color-secondary-foreground: oklch(0.91 0.01 280);
+  --color-border: oklch(0.305 0.024 275);
+  --color-input: oklch(0.305 0.024 275);
+  --color-ring: oklch(0.74 0.12 285);
+  --color-brand: oklch(0.74 0.12 285);
+  --color-brand-2: oklch(0.76 0.09 260);
+  --color-brand-fg: oklch(0.175 0.02 275);
   --color-destructive: oklch(0.66 0.17 25);
   --color-success: oklch(0.72 0.13 158);
   --color-warning: oklch(0.78 0.11 82);
   --shadow-card: 0 1px 2px oklch(0 0 0 / 22%), 0 10px 28px oklch(0 0 0 / 26%);
   --shadow-pop: 0 4px 16px oklch(0 0 0 / 32%), 0 28px 72px oklch(0 0 0 / 42%);
-  --glow: oklch(0.77 0.09 182 / 6%);
+  --glow: oklch(0.74 0.12 285 / 7%);
   --bubble-user: color-mix(in oklch, var(--color-brand) 14%, var(--color-card));
   --bubble-user-border: color-mix(in oklch, var(--color-brand) 28%, var(--color-border));
 
-  --hl-comment: oklch(0.62 0.02 220);
+  --hl-comment: oklch(0.62 0.02 278);
   --hl-keyword: oklch(0.75 0.12 300);
   --hl-string: oklch(0.76 0.1 160);
   --hl-number: oklch(0.78 0.11 60);
-  --hl-title: oklch(0.76 0.1 220);
-  --hl-attr: oklch(0.76 0.09 195);
+  --hl-title: oklch(0.76 0.1 265);
+  --hl-attr: oklch(0.76 0.09 235);
 }
 
 @theme inline {
