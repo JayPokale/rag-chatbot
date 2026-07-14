@@ -53,8 +53,7 @@ export function Composer({
   return (
     <div
       className={cn(
-        "rounded-3xl border bg-card card-shadow transition-[border-color,box-shadow] duration-300",
-        "focus-within:border-ring/50 focus-within:shadow-[0_0_0_4px_color-mix(in_oklch,var(--color-brand)_10%,transparent),var(--shadow-pop)]",
+        "nm-raised nm-focus-halo rounded-3xl transition-[box-shadow] duration-300",
         disabled && "opacity-60",
       )}
     >
@@ -83,9 +82,9 @@ export function Composer({
             aria-pressed={!!thinking}
             title={thinking ? "Extended thinking ON — reasons before answering" : "Extended thinking OFF"}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors active:scale-95",
+              "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium active:scale-95",
               thinking
-                ? "border-brand/40 bg-brand/10 text-brand"
+                ? "nm-inset bg-brand/10 text-brand"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
             )}
           >
@@ -123,8 +122,8 @@ export function Composer({
               className={cn(
                 "grid size-9 place-items-center rounded-full",
                 canSend
-                  ? "bg-brand text-brand-fg shadow-[0_2px_12px_color-mix(in_oklch,var(--color-brand)_35%,transparent)] hover:scale-105 hover:opacity-95 active:scale-95"
-                  : "cursor-not-allowed bg-secondary text-muted-foreground",
+                  ? "nm-primary hover:scale-105 hover:opacity-95 active:scale-95"
+                  : "nm-inset cursor-not-allowed bg-secondary text-muted-foreground",
               )}
             >
               <ArrowUp className="size-[18px]" />

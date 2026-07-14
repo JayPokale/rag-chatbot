@@ -25,7 +25,7 @@ function ThinkingPanel({ text, live }: { text: string; live: boolean }) {
   }, [live]);
 
   return (
-    <div className="w-full overflow-hidden rounded-3xl border border-dashed border-brand/25 bg-brand/[0.04]">
+    <div className="nm-inset w-full overflow-hidden rounded-3xl bg-brand/[0.04]">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -42,7 +42,7 @@ function ThinkingPanel({ text, live }: { text: string; live: boolean }) {
         <div>
           <div
             ref={bodyRef}
-            className="max-h-44 overflow-y-auto whitespace-pre-wrap border-t border-dashed border-brand/20 px-4.5 py-3 text-xs leading-5 text-muted-foreground"
+            className="max-h-44 overflow-y-auto whitespace-pre-wrap px-4.5 pb-3 text-xs leading-5 text-muted-foreground"
           >
             {text}
           </div>
@@ -77,12 +77,12 @@ export function StreamingAnswer({
       {thinking ? <ThinkingPanel text={thinking} live={!text} /> : null}
       {text ? (
         <div
-          className="streaming w-full overflow-hidden rounded-3xl border border-border/60 bg-card card-shadow"
+          className="streaming nm-raised w-full overflow-hidden rounded-3xl"
           aria-live="polite"
           aria-busy="true"
         >
           {stage && (
-            <div className="flex items-center gap-2 border-b border-dashed bg-muted/40 px-5 py-2.5 text-xs text-muted-foreground sm:px-6">
+            <div className="flex items-center gap-2 bg-muted/40 px-5 py-2.5 text-xs text-muted-foreground sm:px-6">
               <Loader2 className="size-3.5 shrink-0 animate-spin text-brand" />
               <span className="shimmer-text truncate font-medium">{stage.label}</span>
             </div>

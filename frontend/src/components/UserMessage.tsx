@@ -34,7 +34,7 @@ export function UserMessage({
   if (editing) {
     return (
       <div className="flex justify-end">
-        <div className="w-full max-w-[85%] rounded-3xl border border-brand/25 bg-card p-2.5 pop-shadow">
+        <div className="nm-raised w-full max-w-[85%] rounded-3xl p-2.5">
           <textarea
             autoFocus
             value={value}
@@ -71,7 +71,7 @@ export function UserMessage({
             <Pencil className="size-3.5" />
           </button>
         )}
-        <div className="bubble-user max-w-[85%] whitespace-pre-wrap rounded-3xl rounded-br-lg px-4.5 py-3 text-sm leading-relaxed card-shadow">
+        <div className="bubble-user max-w-[85%] whitespace-pre-wrap rounded-3xl rounded-br-lg px-4.5 py-3 text-sm leading-relaxed shadow-(--nm-raised-sm)">
           {text}
         </div>
       </div>

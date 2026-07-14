@@ -49,7 +49,7 @@ export function AnswerCard({
   );
 
   return (
-    <div className="group/answer w-full rounded-3xl border border-border/60 bg-card p-5 card-shadow transition-shadow duration-300 hover:shadow-(--shadow-pop) sm:p-6">
+    <div className="group/answer nm-raised w-full rounded-3xl p-5 sm:p-6">
       <Markdown text={body} citations={answer.citations} onCite={openCitation} />
 
       {note && (
