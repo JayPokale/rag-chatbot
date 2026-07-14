@@ -37,12 +37,32 @@ fi
 # statute index into RAM — ALWAYS refresh so a stale/partial/empty copy from a
 # previous run can't shadow the real index (that's the classic "indexed_chunks=0").
 # It's only ~72MB into tmpfs, so re-copying every launch is instant.
+# If the copy FAILS (tmpfs full — vLLM shares /dev/shm on this box), serve the
+# on-disk index instead. Never keep a partial copy: a truncated storage.sqlite
+# still reported healthy indexed_chunks once (2026-07-14) — silently wrong answers.
+QP="$PWD/qdrant_data"
 echo "copying statute index to /dev/shm (fresh) ..."
 rm -rf /dev/shm/qdrant_data
-cp -r qdrant_data /dev/shm/
-if [ -d qdrant_data_cases ] && [ ! -d /dev/shm/qdrant_data_cases ]; then
-  echo "copying cases index to /dev/shm ..."
-  cp -r qdrant_data_cases /dev/shm/
+if cp -r qdrant_data /dev/shm/; then
+  QP=/dev/shm/qdrant_data
+else
+  echo "!! /dev/shm copy failed (no space?) — removing the partial copy, serving from disk"
+  rm -rf /dev/shm/qdrant_data
+fi
+QPR=""
+if [ -d qdrant_data_cases ]; then
+  QPR="$PWD/qdrant_data_cases"
+  if [ -d /dev/shm/qdrant_data_cases ]; then
+    QPR=/dev/shm/qdrant_data_cases
+  else
+    echo "copying cases index to /dev/shm ..."
+    if cp -r qdrant_data_cases /dev/shm/; then
+      QPR=/dev/shm/qdrant_data_cases
+    else
+      echo "!! cases copy failed — removing the partial copy, serving cases from disk"
+      rm -rf /dev/shm/qdrant_data_cases
+    fi
+  fi
 fi
 
 # venv: prefer the persistent repo .venv (scripts/server_setup.sh); else build in RAM
@@ -70,13 +90,8 @@ fi
 # elsewhere (e.g. /dev/shm) for faster loads if you pre-copy the weights there.
 export HF_HOME="${HF_HOME:-$HOME/.cache/huggingface}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
-export QDRANT_PATH=/dev/shm/qdrant_data GST_DATA_DIR=$PWD/data
-# cases index is optional — only wire it in if it was actually copied to RAM
-if [ -d /dev/shm/qdrant_data_cases ]; then
-  export QDRANT_PATH_REF=/dev/shm/qdrant_data_cases
-else
-  export QDRANT_PATH_REF=""
-fi
+export QDRANT_PATH="$QP" GST_DATA_DIR=$PWD/data
+export QDRANT_PATH_REF="$QPR"   # empty when there's no cases index
 unset QDRANT_URL
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES-}" RERANK_DEVICE="${RERANK_DEVICE:-cpu}"
 
@@ -91,9 +106,11 @@ else
   echo "login gate ON  (user=$APP_USERNAME)"
 fi
 
-# start uvicorn in background
-echo "starting uvicorn ..."
-uvicorn gst_rag.api.main:app --host 0.0.0.0 --port 8011 > /dev/shm/uvicorn.log 2>&1 &
+# start uvicorn in background (log on DISK — a full /dev/shm would eat the log
+# exactly when it's needed to debug why /dev/shm is full)
+LOG=/tmp/uvicorn_demo.log
+echo "starting uvicorn (log: $LOG) ..."
+uvicorn gst_rag.api.main:app --host 0.0.0.0 --port 8011 > "$LOG" 2>&1 &
 UVI=$!
 
 # wait until it answers locally with the real index
@@ -101,19 +118,30 @@ echo "waiting for uvicorn to be healthy ..."
 for i in $(seq 1 60); do
   code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8011/health 2>/dev/null || true)
   if [ "$code" = "200" ]; then break; fi
-  if ! kill -0 "$UVI" 2>/dev/null; then echo "uvicorn died — log:"; tail -20 /dev/shm/uvicorn.log; exit 1; fi
+  if ! kill -0 "$UVI" 2>/dev/null; then echo "uvicorn died — log:"; tail -20 "$LOG"; exit 1; fi
   sleep 2
 done
 chunks=$(curl -s http://127.0.0.1:8011/health | python -c "import sys,json;print(json.load(sys.stdin)['indexed_chunks'])" 2>/dev/null || echo "?")
 echo "uvicorn healthy on 127.0.0.1:8011  (indexed_chunks=$chunks)"
 if [ "$chunks" = "0" ]; then
-  echo "WARNING: 0 chunks (index not loaded). Check /dev/shm/qdrant_data + uvicorn.log."
+  echo "WARNING: 0 chunks (index not loaded). Check QDRANT_PATH=$QP + $LOG."
 fi
 
-# tunnel in foreground (same node -> reaches 127.0.0.1:8011)
+# tunnel in foreground (same node -> reaches 127.0.0.1:8011).
+# cloudflared needs the account cert to resolve the tunnel NAME; on this box it
+# lives in the workspace (not ~/.cloudflared, which the container wipes). Set
+# TUNNEL_ORIGIN_CERT to that cert.pem — credentials JSONs are found in the same
+# dir. Or point TUNNEL_CONFIG at a config.yml to bypass name resolution entirely.
 echo "starting cloudflared (Ctrl-C to stop everything) ..."
 export PATH=$HOME/bin:$PATH
-cloudflared tunnel run --protocol http2 gst-demo
+if [ -n "${TUNNEL_CONFIG:-}" ]; then
+  cloudflared tunnel --config "$TUNNEL_CONFIG" run
+else
+  if [ -z "${TUNNEL_ORIGIN_CERT:-}" ] && [ -f /workspace/IITH_GST/Giridhar/.cloudflared/cert.pem ]; then
+    export TUNNEL_ORIGIN_CERT=/workspace/IITH_GST/Giridhar/.cloudflared/cert.pem
+  fi
+  cloudflared tunnel run --protocol http2 gst-demo
+fi
 
 # when cloudflared exits (Ctrl-C), stop uvicorn too
 echo "stopping uvicorn ..."
