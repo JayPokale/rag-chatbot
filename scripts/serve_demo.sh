@@ -20,10 +20,19 @@ case "$HOST" in
 esac
 echo "node: $HOST"
 
-# kill any stale uvicorn/cloudflared from previous attempts on THIS node
-pkill -f "uvicorn gst_rag.api" 2>/dev/null || true
-pkill -f "cloudflared tunnel" 2>/dev/null || true
+# kill any stale PROD processes from previous attempts on THIS node — scoped to
+# port 8011 and the gst-demo tunnel ONLY. The old broad patterns
+# ("uvicorn gst_rag.api" / "cloudflared tunnel") also killed the staging server
+# (8012), its tunnel, AND the api-tunnel serving vLLM — a prod redeploy must
+# never touch those (staging is live for testers, 2026-07-14).
+pkill -f "uvicorn.*--port 8011" 2>/dev/null || true
+pkill -f "cloudflared tunnel.*gst-demo" 2>/dev/null || true
 sleep 2
+
+# optional: rebuild the UI so frontend commits actually ship (new deps need install)
+if [ "${BUILD:-0}" = "1" ]; then
+  (cd frontend && npm install --no-audit --no-fund && npm run build) || exit 1
+fi
 
 # statute index into RAM — ALWAYS refresh so a stale/partial/empty copy from a
 # previous run can't shadow the real index (that's the classic "indexed_chunks=0").
@@ -53,7 +62,9 @@ else
   pip install torch --index-url https://download.pytorch.org/whl/cu124
 fi
 
-# runtime env (CPU — GPUs on this node are oversubscribed/walled)
+# runtime env (defaults to CPU — GPUs on the slurm node were oversubscribed/walled;
+# on the H100 box export RERANK_DEVICE=cuda CUDA_VISIBLE_DEVICES=0 before running,
+# the code falls back to CPU if the GPU is full)
 # HF model cache: PERSISTENT by default ($HOME survives across sessions -> no
 # re-download of the ~6GB of weights). Override HF_HOME before running to stage
 # elsewhere (e.g. /dev/shm) for faster loads if you pre-copy the weights there.
@@ -67,7 +78,7 @@ else
   export QDRANT_PATH_REF=""
 fi
 unset QDRANT_URL
-export CUDA_VISIBLE_DEVICES="" RERANK_DEVICE=cpu
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES-}" RERANK_DEVICE="${RERANK_DEVICE:-cpu}"
 
 # login gate: enabled only when APP_PASSWORD is set. Export creds BEFORE running this
 # script (e.g. `export APP_USERNAME=admin APP_PASSWORD=...`) to protect the public URL.
