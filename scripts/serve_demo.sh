@@ -160,7 +160,10 @@ else
   if [ -z "${TUNNEL_ORIGIN_CERT:-}" ] && [ -f /workspace/IITH_GST/Giridhar/.cloudflared/cert.pem ]; then
     export TUNNEL_ORIGIN_CERT=/workspace/IITH_GST/Giridhar/.cloudflared/cert.pem
   fi
-  cloudflared tunnel run --protocol http2 gst-demo
+  # without a config file cloudflared has NO ingress rules and 503s every request
+  # (observed 2026-07-14: tunnel up, site dead) — --url supplies the single origin
+  # inline so no config.yml is needed.
+  cloudflared tunnel run --protocol http2 --url http://127.0.0.1:8011 gst-demo
 fi
 
 # when cloudflared exits (Ctrl-C), stop uvicorn too
