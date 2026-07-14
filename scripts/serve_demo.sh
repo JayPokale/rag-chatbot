@@ -102,9 +102,14 @@ else
   pip install torch --index-url https://download.pytorch.org/whl/cu124
 fi
 
-# runtime env (defaults to CPU — GPUs on the slurm node were oversubscribed/walled;
-# on the H100 box export RERANK_DEVICE=cuda CUDA_VISIBLE_DEVICES=0 before running,
-# the code falls back to CPU if the GPU is full)
+# GPU: NO pinning — the code auto-detects (cuda when torch sees one, CPU fallback
+# on OOM/load failure for both embedder and reranker). The old line here exported
+# CUDA_VISIBLE_DEVICES="" (blank = torch sees ZERO GPUs) + RERANK_DEVICE=cpu — a
+# slurm-era default that made PROD embed+rerank on CPU while staging (launched
+# bare) auto-used the H100: same box, prod visibly slower on every docs query
+# (owner report 2026-07-14). vLLM owns ~90GB of the H100; the ~3GB remainder fits
+# embedder+reranker, and a spike just means the built-in CPU fallback. To force
+# CPU deliberately: export RERANK_DEVICE=cpu CUDA_VISIBLE_DEVICES="" before running.
 # HF model cache: PERSISTENT by default ($HOME survives across sessions -> no
 # re-download of the ~6GB of weights). Override HF_HOME before running to stage
 # elsewhere (e.g. /dev/shm) for faster loads if you pre-copy the weights there.
@@ -113,7 +118,6 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 export QDRANT_PATH="$QP" GST_DATA_DIR=$PWD/data
 export QDRANT_PATH_REF="$QPR"   # empty when there's no cases index
 unset QDRANT_URL
-export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES-}" RERANK_DEVICE="${RERANK_DEVICE:-cpu}"
 
 # login gate: enabled only when APP_PASSWORD is set. Export creds BEFORE running this
 # script (e.g. `export APP_USERNAME=admin APP_PASSWORD=...`) to protect the public URL.
