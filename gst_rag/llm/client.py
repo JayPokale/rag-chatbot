@@ -78,6 +78,24 @@ def _strip_think(text: str) -> str:
     return cleaned.strip()
 
 
+def _thinking_died(raw: str, stripped: str, base_url: str) -> bool:
+    """True when a thinking-mode completion is an unterminated reasoning trace that
+    _strip_think cannot make safe:
+    - '<think>' opened but never closed -> strips to nothing (a blank answer);
+    - NO tags at all on a non-Groq endpoint: vLLM prefilled '<think>' into the
+      prompt, so a tagless body with no '</think>' IS the trace — and _strip_think
+      passes it through untouched (the 2026-07-13 CoT-leak class, non-stream flavour).
+    Groq is excluded from the tagless case (its clean answers are tagless by design).
+    A reasoning-parser endpoint would false-positive here (pure answer, no tags);
+    the cost is one doubled call, never a wrong or leaked answer."""
+    if not raw:
+        return False
+    low = raw.lower()
+    if "<think>" in low and not stripped.strip():
+        return True
+    return "groq" not in base_url and "<think>" not in low and "</think>" not in low
+
+
 def _iter_answer_tokens(gen, emit_think: bool = False):
     """Filter a thinking-mode token stream down to ANSWER tokens. The reasoning
     phase (tagless when the template prefilled '<think>' — see _strip_think) is
@@ -316,13 +334,15 @@ class LLMClient:
         return None
 
     @staticmethod
-    def _apply_thinking(msgs: list, model_id: str) -> list:
+    def _apply_thinking(msgs: list, model_id: str, force: Optional[bool] = None) -> list:
         """Append the portable Qwen directive (/think or /no_think) to the last user
         message for a reasoning model — this toggles thinking on ANY server (vLLM or
-        Groq), even one that ignores reasoning_effort. No-op for non-reasoning models."""
+        Groq), even one that ignores reasoning_effort. No-op for non-reasoning models.
+        `force` overrides thinking_on() for the salvage retry after a thinking run
+        that consumed its whole budget without producing an answer."""
         if not _is_reasoning_model(model_id) or not msgs:
             return msgs
-        directive = "/think" if thinking_on() else "/no_think"
+        directive = "/think" if (thinking_on() if force is None else force) else "/no_think"
         out = [dict(m) for m in msgs]
         for m in reversed(out):
             if m.get("role") == "user":
@@ -340,23 +360,34 @@ class LLMClient:
     ) -> str:
         if not self._real:
             return self._stub(prompt)
-        msgs = []
+        base = []
         if system:
-            msgs.append({"role": "system", "content": system})
-        msgs.append({"role": "user", "content": prompt})
+            base.append({"role": "system", "content": system})
+        base.append({"role": "user", "content": prompt})
         mid = self._model_id(model)
-        msgs = self._apply_thinking(msgs, mid)   # /think or /no_think for reasoning models
+        msgs = self._apply_thinking(base, mid)   # /think or /no_think for reasoning models
+        thinking = thinking_on() and _is_reasoning_model(mid)
         # thinking needs headroom: reasoning eats the token budget before the answer
         # starts (2048 proved too small — a broad question's trace consumed all of it).
-        if thinking_on() and _is_reasoning_model(mid):
+        if thinking:
             max_tokens = max(max_tokens, 4096)
         # Circuit open -> skip the primary entirely and serve from the fallback chain until
         # the cooldown elapses (no fallbacks -> we still try the primary as a last resort).
         cb_open = time.monotonic() < self._cb_open_until
         if not (cb_open and self._fallbacks):
             try:
-                out = _strip_think(self._post(self.base_url, self.api_key, mid,
-                                 msgs, temperature, max_tokens, self._reff(mid), self._verify))
+                raw = self._post(self.base_url, self.api_key, mid,
+                                 msgs, temperature, max_tokens, self._reff(mid), self._verify)
+                out = _strip_think(raw)
+                if thinking and _thinking_died(raw, out, self.base_url):
+                    # the budget died mid-reasoning; `raw` is (or hides) a bare
+                    # trace the user must never see. One retry with thinking off.
+                    log.warning("thinking consumed the budget (unterminated trace, "
+                                "%d chars); retrying with thinking off", len(raw))
+                    out = _strip_think(self._post(
+                        self.base_url, self.api_key, mid,
+                        self._apply_thinking(base, mid, force=False), temperature,
+                        max_tokens, "none", self._verify, think_override=False))
                 self._cb_fails = 0  # success resets the breaker
                 return out
             except Exception as e:  # pragma: no cover
@@ -406,12 +437,12 @@ class LLMClient:
         if not self._real:
             yield from _tag([self._stub(prompt)])
             return
-        msgs = []
+        base = []
         if system:
-            msgs.append({"role": "system", "content": system})
-        msgs.append({"role": "user", "content": prompt})
+            base.append({"role": "system", "content": system})
+        base.append({"role": "user", "content": prompt})
         mid = self._model_id(model)
-        msgs = self._apply_thinking(msgs, mid)
+        msgs = self._apply_thinking(base, mid)
         thinking = thinking_on() and _is_reasoning_model(mid)
         if thinking:
             # reasoning is generated BEFORE the answer out of the same budget; 2048
@@ -420,10 +451,29 @@ class LLMClient:
         try:
             gen = self._post_stream(self.base_url, self.api_key, mid,
                                     msgs, temperature, max_tokens, self._reff(mid), self._verify)
+            if not thinking:
+                yield from _tag(gen)
+                return
             # thinking mode: the reasoning phase never reaches the answer channel;
             # emit_think surfaces it as tagged 'think' items instead of dropping it
-            yield from (_iter_answer_tokens(gen, emit_think=emit_think)
-                        if thinking else _tag(gen))
+            got_answer = False
+            for item in _iter_answer_tokens(gen, emit_think=emit_think):
+                if not emit_think or item[0] == "answer":
+                    got_answer = True
+                yield item
+            if not got_answer:
+                # the reasoning phase ate the ENTIRE budget: _iter_answer_tokens
+                # dropped the unclosed trace (correctly), so zero answer tokens
+                # reached the caller and the card shipped blank (staging,
+                # 2026-07-14). Retry once with thinking forced OFF on both levers
+                # (/no_think + enable_thinking=false) — the whole budget goes to
+                # the answer and a second runaway trace is impossible.
+                log.warning("thinking consumed the full %d-token budget with no "
+                            "answer; retrying with thinking off", max_tokens)
+                retry = self._apply_thinking(base, mid, force=False)
+                yield from _tag(self._post_stream(
+                    self.base_url, self.api_key, mid, retry, temperature,
+                    max_tokens, "none", self._verify, think_override=False))
         except Exception as e:  # pragma: no cover
             log.error("LLM stream failed (%s); falling back to non-stream", e)
             try:
@@ -434,7 +484,7 @@ class LLMClient:
     @staticmethod
     def _post_stream(base_url: str, api_key: str, model: str, msgs: list,
                      temperature: float, max_tokens: int, reasoning_effort: Optional[str] = None,
-                     verify: bool = True):
+                     verify: bool = True, think_override: Optional[bool] = None):
         import json as _json
 
         body = {
@@ -455,7 +505,8 @@ class LLMClient:
         # every build, so pass the native chat_template_kwargs.enable_thinking too. OFF ->
         # the model writes .content directly instead of burning the budget on .reasoning.
         if _is_reasoning_model(model) and "groq" not in base_url:
-            body["chat_template_kwargs"] = {"enable_thinking": thinking_on()}
+            on = thinking_on() if think_override is None else think_override
+            body["chat_template_kwargs"] = {"enable_thinking": on}
         with httpx.stream(
             "POST",
             f"{base_url}/chat/completions",
@@ -497,7 +548,7 @@ class LLMClient:
     @staticmethod
     def _post(base_url: str, api_key: str, model: str, msgs: list,
               temperature: float, max_tokens: int, reasoning_effort: Optional[str] = None,
-              verify: bool = True) -> str:
+              verify: bool = True, think_override: Optional[bool] = None) -> str:
         # Free tiers (Groq / OpenRouter :free) throttle hard; a burst of verifier +
         # debate calls trips 429. Retry on 429 honouring Retry-After before giving up,
         # so transient rate-limits don't collapse the answer to a stub.
@@ -523,7 +574,8 @@ class LLMClient:
         # every build, so pass the native chat_template_kwargs.enable_thinking too. OFF ->
         # the model writes .content directly instead of burning the budget on .reasoning.
         if _is_reasoning_model(model) and "groq" not in base_url:
-            body["chat_template_kwargs"] = {"enable_thinking": thinking_on()}
+            on = thinking_on() if think_override is None else think_override
+            body["chat_template_kwargs"] = {"enable_thinking": on}
         for attempt in range(retries + 1):
             r = httpx.post(
                 f"{base_url}/chat/completions",

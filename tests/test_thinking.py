@@ -170,6 +170,103 @@ def test_emit_think_parser_mode_flushes_as_answer():
     assert answer == "The threshold is unchanged."
 
 
+def test_stream_retries_without_thinking_when_reasoning_eats_budget(monkeypatch):
+    """finish='length' with no '</think>' -> zero answer tokens -> the card used to
+    ship BLANK (staging 2026-07-14). stream() must retry once with thinking forced
+    off on both levers and stream the retry as the answer."""
+    calls = []
+
+    def fake_post_stream(base_url, api_key, model, msgs, temperature, max_tokens,
+                         reasoning_effort=None, verify=True, think_override=None):
+        calls.append({"msgs": msgs, "think_override": think_override,
+                      "reasoning_effort": reasoning_effort})
+        if len(calls) == 1:
+            return _gen(["reasoning that never ", "closes the tag"], "length")
+        return _gen(["Deemed exports ", "are covered."], "stop")
+
+    monkeypatch.setattr(LLMClient, "_post_stream", staticmethod(fake_post_stream))
+    monkeypatch.setattr(LLMClient, "_model_id", lambda self, m: "Qwen/Qwen3.6-27B-FP8")
+    c = LLMClient()
+    c._real = True
+    tok = set_thinking(True)
+    try:
+        think, answer = _split(c.stream("q", emit_think=True))
+    finally:
+        reset_thinking(tok)
+    assert answer == "Deemed exports are covered."
+    assert think.startswith("reasoning that never")   # attempt 1's trace still surfaced
+    assert len(calls) == 2
+    assert calls[1]["think_override"] is False        # native lever forced off
+    assert calls[1]["msgs"][-1]["content"].strip().endswith("/no_think")  # directive too
+
+
+def test_stream_no_retry_when_thinking_produced_an_answer(monkeypatch):
+    calls = []
+
+    def fake_post_stream(base_url, api_key, model, msgs, temperature, max_tokens,
+                         reasoning_effort=None, verify=True, think_override=None):
+        calls.append(1)
+        return _gen(["trace</think>", "Answer."], "stop")
+
+    monkeypatch.setattr(LLMClient, "_post_stream", staticmethod(fake_post_stream))
+    monkeypatch.setattr(LLMClient, "_model_id", lambda self, m: "Qwen/Qwen3.6-27B-FP8")
+    c = LLMClient()
+    c._real = True
+    tok = set_thinking(True)
+    try:
+        _, answer = _split(c.stream("q", emit_think=True))
+    finally:
+        reset_thinking(tok)
+    assert answer == "Answer."
+    assert len(calls) == 1                            # no second call on the happy path
+
+
+def test_complete_retries_without_thinking_on_unterminated_trace(monkeypatch):
+    """Non-stream flavour of the same death: vLLM prefilled '<think>', the budget
+    died before '</think>', so the body IS the trace and _strip_think passes it
+    through untouched. complete() must never return it — retry with thinking off."""
+    calls = []
+
+    def fake_post(base_url, api_key, model, msgs, temperature, max_tokens,
+                  reasoning_effort=None, verify=True, think_override=None):
+        calls.append({"msgs": msgs, "think_override": think_override})
+        if len(calls) == 1:
+            return "the user asks about deemed exports, so I should first list"
+        return "The actual answer."
+
+    monkeypatch.setattr(LLMClient, "_post", staticmethod(fake_post))
+    monkeypatch.setattr(LLMClient, "_model_id", lambda self, m: "Qwen/Qwen3.6-27B-FP8")
+    c = LLMClient()
+    c._real = True
+    c._fallbacks = []
+    c._cb_open_until = 0.0
+    c.base_url = "https://vllm.example.com/v1"        # non-Groq -> tagless guard applies
+    tok = set_thinking(True)
+    try:
+        out = c.complete("q")
+    finally:
+        reset_thinking(tok)
+    assert out == "The actual answer."
+    assert len(calls) == 2
+    assert calls[1]["think_override"] is False
+    assert calls[1]["msgs"][-1]["content"].strip().endswith("/no_think")
+
+
+def test_thinking_died_shapes():
+    from gst_rag.llm.client import _thinking_died
+
+    vllm = "https://vllm.example.com/v1"
+    # tagless trace on vLLM (prefilled <think>, truncated) -> died
+    assert _thinking_died("step 1: analyze the question", "step 1: analyze the question", vllm)
+    # unclosed tagged trace stripping to nothing -> died (any endpoint)
+    assert _thinking_died("<think>half a thought", "", "https://api.groq.com/openai/v1")
+    # healthy shapes -> not died
+    assert not _thinking_died("trace</think>Answer.", "Answer.", vllm)
+    assert not _thinking_died("", "", vllm)
+    # tagless on Groq is a normal clean answer, never flagged
+    assert not _thinking_died("A clean answer.", "A clean answer.", "https://api.groq.com/openai/v1")
+
+
 def test_stream_stub_respects_emit_think_contract():
     # every stream() exit path must honour the tuple contract, stub included.
     # _real is forced off directly — deriving it from env here would re-enter the

@@ -115,8 +115,11 @@ _INSUFFICIENT = _re.compile(
 def _looks_insufficient(text: str) -> bool:
     """True when the answer is a 'the sources don't cover this' non-answer, so it
     should become a clean scoped abstain rather than a verbose decline that cites
-    irrelevant provisions."""
-    return bool(text) and bool(_INSUFFICIENT.search(text))
+    irrelevant provisions. A BLANK draft counts too: a thinking run whose budget
+    died mid-reasoning streams zero answer tokens, and `bool(text) and …` used to
+    wave the empty string through every guard — an empty card with only the POL
+    disclaimer shipped to a tester (staging, 2026-07-14)."""
+    return not text.strip() or bool(_INSUFFICIENT.search(text))
 
 
 # fix B: visible trust boundary between the cited grounded answer (above) and the

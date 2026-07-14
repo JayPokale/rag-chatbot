@@ -39,7 +39,15 @@ def test_insufficient_detects_decline():
 def test_insufficient_ignores_legal_negative():
     assert not _looks_insufficient("Input tax credit is not available on motor vehicles.")
     assert not _looks_insufficient("To claim ITC, the registered person must possess a tax invoice.")
-    assert not _looks_insufficient("")
     # a substantive answer that happens to use "insufficient" about a legal concept
     # must NOT be mistaken for a decline
     assert not _looks_insufficient("A return filed with insufficient tax paid attracts interest under section 50.")
+
+
+def test_blank_draft_is_insufficient():
+    """A thinking run whose budget dies mid-reasoning streams ZERO answer tokens.
+    The old `bool(text) and …` guard declared the empty string sufficient and an
+    empty card shipped (staging, 2026-07-14) — blank must take the retry/fallback
+    chain like any other non-answer."""
+    assert _looks_insufficient("")
+    assert _looks_insufficient("   \n  ")

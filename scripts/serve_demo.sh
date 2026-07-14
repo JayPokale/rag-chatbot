@@ -36,31 +36,51 @@ fi
 
 # statute index into RAM — ALWAYS refresh so a stale/partial/empty copy from a
 # previous run can't shadow the real index (that's the classic "indexed_chunks=0").
-# It's only ~72MB into tmpfs, so re-copying every launch is instant.
-# If the copy FAILS (tmpfs full — vLLM shares /dev/shm on this box), serve the
-# on-disk index instead. Never keep a partial copy: a truncated storage.sqlite
-# still reported healthy indexed_chunks once (2026-07-14) — silently wrong answers.
+# Copy ONLY if it fits with 20% headroom: /dev/shm can be a 64MB container default
+# (observed 2026-07-14 — the ~72MB index can NEVER fit there), and even attempting
+# the copy fills tmpfs to 100%, starving the neighbours that live in it (PostgreSQL
+# shared segments, loky semaphores) before failing anyway. Never keep a partial
+# copy: a truncated storage.sqlite still reported healthy indexed_chunks once
+# (2026-07-14) — silently wrong answers.
+_shm_free() { df -Pk /dev/shm | awk 'NR==2{print $4}'; }
 QP="$PWD/qdrant_data"
-echo "copying statute index to /dev/shm (fresh) ..."
 rm -rf /dev/shm/qdrant_data
-if cp -r qdrant_data /dev/shm/; then
-  QP=/dev/shm/qdrant_data
+need=$(du -sk qdrant_data | cut -f1)
+avail=$(_shm_free)
+if [ "$avail" -gt $((need + need / 5)) ]; then
+  echo "copying statute index to /dev/shm (fresh) ..."
+  if cp -r qdrant_data /dev/shm/; then
+    QP=/dev/shm/qdrant_data
+  else
+    echo "!! /dev/shm copy failed — removing the partial copy, serving from disk"
+    rm -rf /dev/shm/qdrant_data
+  fi
 else
-  echo "!! /dev/shm copy failed (no space?) — removing the partial copy, serving from disk"
-  rm -rf /dev/shm/qdrant_data
+  echo "/dev/shm too small for the statute index (need ${need}K + headroom, free ${avail}K) — serving from disk"
 fi
 QPR=""
 if [ -d qdrant_data_cases ]; then
   QPR="$PWD/qdrant_data_cases"
-  if [ -d /dev/shm/qdrant_data_cases ]; then
+  src=$(du -sk qdrant_data_cases | cut -f1)
+  have=$(du -sk /dev/shm/qdrant_data_cases 2>/dev/null | cut -f1); have=${have:-0}
+  # reuse an existing RAM copy only if it's actually complete: a 20K stub left by
+  # a failed copy once sat where a 337MB index should be (2026-07-14) — the old
+  # bare `[ -d ]` check would have served it as the whole case-law corpus.
+  if [ "$have" -ge $((src * 9 / 10)) ]; then
     QPR=/dev/shm/qdrant_data_cases
   else
-    echo "copying cases index to /dev/shm ..."
-    if cp -r qdrant_data_cases /dev/shm/; then
-      QPR=/dev/shm/qdrant_data_cases
+    rm -rf /dev/shm/qdrant_data_cases
+    avail=$(_shm_free)
+    if [ "$avail" -gt $((src + src / 5)) ]; then
+      echo "copying cases index to /dev/shm ..."
+      if cp -r qdrant_data_cases /dev/shm/; then
+        QPR=/dev/shm/qdrant_data_cases
+      else
+        echo "!! cases copy failed — removing the partial copy, serving cases from disk"
+        rm -rf /dev/shm/qdrant_data_cases
+      fi
     else
-      echo "!! cases copy failed — removing the partial copy, serving cases from disk"
-      rm -rf /dev/shm/qdrant_data_cases
+      echo "/dev/shm too small for the cases index (need ${src}K + headroom, free ${avail}K) — serving cases from disk"
     fi
   fi
 fi
