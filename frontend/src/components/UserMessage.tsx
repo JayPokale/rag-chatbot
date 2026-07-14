@@ -34,22 +34,22 @@ export function UserMessage({
   if (editing) {
     return (
       <div className="flex justify-end">
-        <div className="w-full max-w-[85%] rounded-2xl border bg-card p-2 card-shadow">
+        <div className="w-full max-w-[85%] rounded-3xl border border-brand/25 bg-card p-2.5 pop-shadow">
           <textarea
             autoFocus
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={onKey}
             rows={Math.min(6, value.split("\n").length + 1)}
-            className="w-full resize-none rounded-lg bg-transparent px-2 py-1.5 text-sm outline-none"
+            className="w-full resize-none rounded-xl bg-transparent px-2.5 py-1.5 text-sm leading-relaxed outline-none"
           />
           <div className="flex justify-end gap-1.5 pt-1">
             <button onClick={() => { setValue(text); setEditing(false); }}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground hover:bg-accent">
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
               <X className="size-3" /> Cancel
             </button>
             <button onClick={commit}
-              className="inline-flex items-center gap-1 rounded-lg bg-brand px-2.5 py-1 text-xs font-medium text-brand-fg hover:opacity-90 active:scale-95">
+              className="inline-flex items-center gap-1 rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-brand-fg hover:opacity-90 active:scale-95">
               <Check className="size-3" /> Save & resend
             </button>
           </div>
@@ -66,17 +66,17 @@ export function UserMessage({
             onClick={() => { setValue(text); setEditing(true); }}
             aria-label="Edit message"
             title="Edit — regenerates from here"
-            className="mt-1.5 grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+            className="mt-1.5 grid size-7 shrink-0 translate-x-1 place-items-center rounded-lg text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus-visible:translate-x-0 focus-visible:opacity-100 group-hover:translate-x-0 group-hover:opacity-100"
           >
             <Pencil className="size-3.5" />
           </button>
         )}
-        <div className="bubble-user max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md px-4 py-2.5 text-sm">
+        <div className="bubble-user max-w-[85%] whitespace-pre-wrap rounded-3xl rounded-br-lg px-4.5 py-3 text-sm leading-relaxed card-shadow">
           {text}
         </div>
       </div>
       {time && (
-        <span className="mt-1 pr-1 text-[10px] text-muted-foreground opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+        <span className="mt-1.5 pr-1.5 text-[10px] tracking-wide text-muted-foreground opacity-0 transition-opacity duration-300 group-hover:opacity-100">
           {time}
         </span>
       )}

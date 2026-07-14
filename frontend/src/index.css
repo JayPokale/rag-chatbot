@@ -3,20 +3,24 @@
 @variant dark (&:where(.dark, .dark *));
 
 /* ─────────────────────────────────────────────────────────────────────────
-   GST RAG — design system v2. Neutral base, one violet accent + cyan pairing,
-   ambient glow, layered shadows, motion-first. Light and dark are first-class;
-   the .dark class on <html> flips everything.
+   GST RAG — design system v3 "calm sea". Relaxing low-chroma palette: seafoam
+   teal accent on warm paper (light) / deep ocean slate (dark). Soft, large
+   shadows; every interactive surface transitions; motion-first. The .dark
+   class on <html> flips everything.
    ───────────────────────────────────────────────────────────────────────── */
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
-  --radius: 0.75rem;
+  --radius: 0.875rem;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
 
-  --animate-fade-in: fade-in 0.3s ease-out both;
-  --animate-step-in: step-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* shared easing: gentle overshoot-free deceleration, used everywhere */
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-fade-in: fade-in 0.35s var(--ease-soft) both;
+  --animate-step-in: step-in 0.35s var(--ease-soft) both;
 
   @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
   @keyframes step-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
@@ -24,79 +28,81 @@
   @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
   @keyframes sweep { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
   @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes breathe { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 }
 
-/* Light (default) */
+/* Light — warm paper + calm teal */
 :root {
-  --color-background: oklch(0.99 0.002 260);
-  --color-foreground: oklch(0.21 0.012 260);
-  --color-card: oklch(1 0 0);
-  --color-card-foreground: oklch(0.21 0.012 260);
-  --color-muted: oklch(0.96 0.004 260);
-  --color-muted-foreground: oklch(0.5 0.014 260);
-  --color-accent: oklch(0.955 0.006 265);
-  --color-accent-foreground: oklch(0.21 0.012 260);
-  --color-secondary: oklch(0.965 0.003 260);
-  --color-secondary-foreground: oklch(0.28 0.01 260);
-  --color-border: oklch(0.905 0.005 260);
-  --color-input: oklch(0.905 0.005 260);
-  --color-ring: oklch(0.54 0.19 278);
-  --color-brand: oklch(0.54 0.19 278);
-  --color-brand-2: oklch(0.62 0.14 215);
-  --color-brand-fg: oklch(0.99 0 0);
-  --color-destructive: oklch(0.56 0.2 25);
-  --color-success: oklch(0.58 0.15 150);
-  --color-warning: oklch(0.62 0.14 75);
-  --shadow-card: 0 1px 2px oklch(0.2 0.05 278 / 5%), 0 4px 16px oklch(0.2 0.05 278 / 5%);
-  --shadow-pop: 0 4px 12px oklch(0 0 0 / 8%), 0 16px 48px oklch(0.2 0.05 278 / 14%);
-  --glow: oklch(0.54 0.19 278 / 7%);
+  --color-background: oklch(0.982 0.005 110);
+  --color-foreground: oklch(0.27 0.018 230);
+  --color-card: oklch(0.995 0.003 110);
+  --color-card-foreground: oklch(0.27 0.018 230);
+  --color-muted: oklch(0.955 0.008 130);
+  --color-muted-foreground: oklch(0.5 0.02 220);
+  --color-accent: oklch(0.945 0.012 165);
+  --color-accent-foreground: oklch(0.27 0.018 230);
+  --color-secondary: oklch(0.96 0.006 130);
+  --color-secondary-foreground: oklch(0.32 0.015 230);
+  --color-border: oklch(0.9 0.008 140);
+  --color-input: oklch(0.9 0.008 140);
+  --color-ring: oklch(0.56 0.1 195);
+  --color-brand: oklch(0.56 0.1 195);
+  --color-brand-2: oklch(0.66 0.09 155);
+  --color-brand-fg: oklch(0.99 0.003 110);
+  --color-destructive: oklch(0.56 0.17 25);
+  --color-success: oklch(0.58 0.13 155);
+  --color-warning: oklch(0.65 0.12 80);
+  /* soft, wide, low-opacity — surfaces float instead of sitting in boxes */
+  --shadow-card: 0 1px 2px oklch(0.35 0.05 200 / 4%), 0 8px 24px oklch(0.35 0.05 200 / 6%);
+  --shadow-pop: 0 4px 12px oklch(0 0 0 / 6%), 0 20px 56px oklch(0.35 0.06 200 / 14%);
+  --glow: oklch(0.56 0.1 195 / 7%);
   /* user chat bubble: brand-TINTED surface, not solid brand — text selection uses
      the global brand-tint ::selection, which is invisible on a solid-brand bg */
   --bubble-user: color-mix(in oklch, var(--color-brand) 8%, var(--color-card));
-  --bubble-user-border: color-mix(in oklch, var(--color-brand) 25%, var(--color-border));
+  --bubble-user-border: color-mix(in oklch, var(--color-brand) 22%, var(--color-border));
 
   /* syntax highlighting (highlight.js), tuned to the palette */
-  --hl-comment: oklch(0.55 0.02 260);
-  --hl-keyword: oklch(0.5 0.19 300);
-  --hl-string: oklch(0.5 0.13 150);
-  --hl-number: oklch(0.55 0.15 60);
-  --hl-title: oklch(0.48 0.16 250);
-  --hl-attr: oklch(0.5 0.12 200);
+  --hl-comment: oklch(0.55 0.02 220);
+  --hl-keyword: oklch(0.5 0.13 300);
+  --hl-string: oklch(0.5 0.11 160);
+  --hl-number: oklch(0.55 0.12 60);
+  --hl-title: oklch(0.48 0.11 230);
+  --hl-attr: oklch(0.5 0.1 200);
 }
 
-/* Dark */
+/* Dark — deep ocean slate + seafoam */
 .dark {
-  --color-background: oklch(0.165 0.008 265);
-  --color-foreground: oklch(0.96 0.004 260);
-  --color-card: oklch(0.205 0.009 265);
-  --color-card-foreground: oklch(0.96 0.004 260);
-  --color-muted: oklch(0.245 0.01 265);
-  --color-muted-foreground: oklch(0.68 0.014 260);
-  --color-accent: oklch(0.265 0.014 268);
-  --color-accent-foreground: oklch(0.96 0.004 260);
-  --color-secondary: oklch(0.245 0.01 265);
-  --color-secondary-foreground: oklch(0.92 0.004 260);
-  --color-border: oklch(0.295 0.012 265);
-  --color-input: oklch(0.295 0.012 265);
-  --color-ring: oklch(0.71 0.16 278);
-  --color-brand: oklch(0.71 0.16 278);
-  --color-brand-2: oklch(0.75 0.12 215);
-  --color-brand-fg: oklch(0.165 0.008 265);
-  --color-destructive: oklch(0.66 0.19 25);
-  --color-success: oklch(0.72 0.15 155);
-  --color-warning: oklch(0.78 0.13 80);
-  --shadow-card: 0 1px 2px oklch(0 0 0 / 24%), 0 8px 24px oklch(0 0 0 / 28%);
-  --shadow-pop: 0 4px 16px oklch(0 0 0 / 35%), 0 24px 64px oklch(0 0 0 / 45%);
-  --glow: oklch(0.71 0.16 278 / 6%);
-  --bubble-user: color-mix(in oklch, var(--color-brand) 15%, var(--color-card));
-  --bubble-user-border: color-mix(in oklch, var(--color-brand) 30%, var(--color-border));
+  --color-background: oklch(0.17 0.014 230);
+  --color-foreground: oklch(0.95 0.008 190);
+  --color-card: oklch(0.21 0.014 230);
+  --color-card-foreground: oklch(0.95 0.008 190);
+  --color-muted: oklch(0.25 0.014 230);
+  --color-muted-foreground: oklch(0.68 0.018 210);
+  --color-accent: oklch(0.27 0.018 220);
+  --color-accent-foreground: oklch(0.95 0.008 190);
+  --color-secondary: oklch(0.25 0.014 230);
+  --color-secondary-foreground: oklch(0.91 0.008 190);
+  --color-border: oklch(0.3 0.016 225);
+  --color-input: oklch(0.3 0.016 225);
+  --color-ring: oklch(0.77 0.09 182);
+  --color-brand: oklch(0.77 0.09 182);
+  --color-brand-2: oklch(0.79 0.08 150);
+  --color-brand-fg: oklch(0.17 0.014 230);
+  --color-destructive: oklch(0.66 0.17 25);
+  --color-success: oklch(0.72 0.13 158);
+  --color-warning: oklch(0.78 0.11 82);
+  --shadow-card: 0 1px 2px oklch(0 0 0 / 22%), 0 10px 28px oklch(0 0 0 / 26%);
+  --shadow-pop: 0 4px 16px oklch(0 0 0 / 32%), 0 28px 72px oklch(0 0 0 / 42%);
+  --glow: oklch(0.77 0.09 182 / 6%);
+  --bubble-user: color-mix(in oklch, var(--color-brand) 14%, var(--color-card));
+  --bubble-user-border: color-mix(in oklch, var(--color-brand) 28%, var(--color-border));
 
-  --hl-comment: oklch(0.62 0.02 260);
-  --hl-keyword: oklch(0.75 0.15 300);
-  --hl-string: oklch(0.75 0.12 150);
-  --hl-number: oklch(0.78 0.13 60);
-  --hl-title: oklch(0.75 0.13 250);
-  --hl-attr: oklch(0.76 0.1 200);
+  --hl-comment: oklch(0.62 0.02 220);
+  --hl-keyword: oklch(0.75 0.12 300);
+  --hl-string: oklch(0.76 0.1 160);
+  --hl-number: oklch(0.78 0.11 60);
+  --hl-title: oklch(0.76 0.1 220);
+  --hl-attr: oklch(0.76 0.09 195);
 }
 
 @theme inline {
@@ -148,6 +154,16 @@
       radial-gradient(500px 280px at 20% 5%, color-mix(in oklch, var(--color-brand-2) 5%, transparent), transparent 70%);
   }
   #root { position: relative; z-index: 1; }
+  /* every interactive surface eases — no snap states anywhere */
+  button, a, input, textarea, [role="button"] {
+    transition:
+      color 0.2s var(--ease-soft),
+      background-color 0.2s var(--ease-soft),
+      border-color 0.2s var(--ease-soft),
+      opacity 0.2s var(--ease-soft),
+      box-shadow 0.25s var(--ease-soft),
+      transform 0.15s var(--ease-soft);
+  }
   ::selection { background-color: color-mix(in oklch, var(--color-brand) 22%, transparent); }
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-thumb { background: var(--color-border); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
@@ -286,6 +302,17 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 140px;
 }
+
+/* smooth expand/collapse without measuring heights: animate grid rows.
+   Usage: <div class="collapse-grid" data-open> <div class="min-h-0 overflow-hidden">…
+   Toggle the data-open attribute; content glides instead of popping. */
+.collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.32s var(--ease-soft);
+}
+.collapse-grid[data-open] { grid-template-rows: 1fr; }
+.collapse-grid > * { min-height: 0; overflow: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }

@@ -53,7 +53,8 @@ export function Composer({
   return (
     <div
       className={cn(
-        "rounded-2xl border bg-card card-shadow transition-colors focus-within:border-ring/60",
+        "rounded-3xl border bg-card card-shadow transition-[border-color,box-shadow] duration-300",
+        "focus-within:border-ring/50 focus-within:shadow-[0_0_0_4px_color-mix(in_oklch,var(--color-brand)_10%,transparent),var(--shadow-pop)]",
         disabled && "opacity-60",
       )}
     >
@@ -71,7 +72,7 @@ export function Composer({
         }}
         onKeyDown={onKey}
         placeholder={disabled ? "Offline — reconnect to ask" : "Ask about GST law, rates, or cross-references…"}
-        className="block max-h-[200px] w-full resize-none rounded-t-2xl bg-transparent px-4 pt-3.5 pb-2 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+        className="block max-h-[200px] w-full resize-none rounded-t-3xl bg-transparent px-4.5 pt-4 pb-2 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
       />
       <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5">
         {onToggleThinking ? (
@@ -110,7 +111,7 @@ export function Composer({
               onClick={onStop}
               aria-label="Stop generating"
               title="Stop generating"
-              className="grid size-9 place-items-center rounded-xl bg-foreground text-background transition-transform hover:scale-105 active:scale-95"
+              className="grid size-9 place-items-center rounded-full bg-foreground text-background hover:scale-105 active:scale-95"
             >
               <Square className="size-3.5 fill-current" />
             </button>
@@ -120,9 +121,9 @@ export function Composer({
               disabled={!canSend}
               aria-label="Send"
               className={cn(
-                "grid size-9 place-items-center rounded-xl transition-all",
+                "grid size-9 place-items-center rounded-full",
                 canSend
-                  ? "bg-brand text-brand-fg hover:opacity-90 active:scale-95"
+                  ? "bg-brand text-brand-fg shadow-[0_2px_12px_color-mix(in_oklch,var(--color-brand)_35%,transparent)] hover:scale-105 hover:opacity-95 active:scale-95"
                   : "cursor-not-allowed bg-secondary text-muted-foreground",
               )}
             >
