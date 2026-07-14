@@ -14,7 +14,7 @@ export function ActivityTrail({ steps }: Props) {
     <div
       aria-live="polite"
       role="status"
-      className="nm-raised animate-fade-up w-full rounded-3xl px-5 py-4"
+      className="animate-fade-up w-full rounded-2xl bg-card px-5 py-4 card-shadow"
     >
       <ol className="flex flex-col">
         {steps.map((step, idx) => {

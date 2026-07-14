@@ -53,7 +53,8 @@ export function Composer({
   return (
     <div
       className={cn(
-        "nm-raised nm-focus-halo rounded-3xl transition-[box-shadow] duration-300",
+        "rounded-3xl bg-card card-shadow transition-[box-shadow] duration-300",
+        "focus-within:shadow-[var(--shadow-pop),0_0_0_4px_color-mix(in_oklch,var(--color-brand)_10%,transparent)]",
         disabled && "opacity-60",
       )}
     >
@@ -84,7 +85,7 @@ export function Composer({
             className={cn(
               "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium active:scale-95",
               thinking
-                ? "nm-inset bg-brand/10 text-brand"
+                ? "bg-brand/10 text-brand hover:bg-brand/15"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
             )}
           >
@@ -122,8 +123,8 @@ export function Composer({
               className={cn(
                 "grid size-9 place-items-center rounded-full",
                 canSend
-                  ? "nm-primary hover:scale-105 hover:opacity-95 active:scale-95"
-                  : "nm-inset cursor-not-allowed bg-secondary text-muted-foreground",
+                  ? "bg-brand text-brand-fg shadow-[0_4px_14px_color-mix(in_oklch,var(--color-brand)_35%,transparent)] hover:scale-105 hover:opacity-95 active:scale-95"
+                  : "cursor-not-allowed bg-secondary text-muted-foreground",
               )}
             >
               <ArrowUp className="size-[18px]" />

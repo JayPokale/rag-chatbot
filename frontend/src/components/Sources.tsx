@@ -5,9 +5,9 @@ import type { DocRequest } from "@/components/DocumentViewer";
 const isHttp = (u?: string | null): u is string => !!u && /^https?:\/\//i.test(u);
 
 const CHIP =
-  "nm-raised-sm inline-flex max-w-full items-center gap-1.5 rounded-full " +
+  "inline-flex max-w-full items-center gap-1.5 rounded-full bg-brand/10 " +
   "px-3 py-1.5 font-mono text-xs text-brand " +
-  "hover:bg-brand/10 active:scale-[0.98] active:shadow-(--nm-inset)";
+  "hover:bg-brand/20 active:scale-[0.98]";
 
 /** Reference chips under an answer — the "GST References" box. A chip opens the
  *  cited section in the document viewer; a web-only citation opens its URL.
@@ -23,7 +23,7 @@ export function Sources({
   if (!citations?.length) return null;
 
   return (
-    <div className="nm-inset mt-4 rounded-2xl bg-brand/5 px-3.5 py-3">
+    <div className="mt-4 rounded-2xl bg-brand/5 px-3.5 py-3">
       <h4 className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-brand">
         <BookOpen className="size-3.5" /> GST References
       </h4>

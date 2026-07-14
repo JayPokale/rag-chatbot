@@ -49,7 +49,7 @@ export function AnswerCard({
   );
 
   return (
-    <div className="group/answer nm-raised w-full rounded-3xl p-5 sm:p-6">
+    <div className="group/answer w-full rounded-2xl bg-card p-5 card-shadow sm:p-6">
       <Markdown text={body} citations={answer.citations} onCite={openCitation} />
 
       {note && (

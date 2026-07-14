@@ -3,11 +3,11 @@
 @variant dark (&:where(.dark, .dark *));
 
 /* ─────────────────────────────────────────────────────────────────────────
-   GST RAG — design system v3.1 "lavender calm". Relaxing pastel palette:
-   soft periwinkle purple on a pale lavender wash (light) / deep indigo slate
-   with luminous lavender (dark) — ref: neumorphic smart-home screenshot,
-   2026-07-14. Soft, large shadows; every interactive surface transitions;
-   motion-first. The .dark class on <html> flips everything.
+   GST RAG — design system v3.2 "lavender flat". Clean flat surfaces (ref:
+   fintech dashboard screenshot, 2026-07-14): borderless white cards on a pale
+   lavender wash, whisper-soft single-direction shadows, solid periwinkle
+   accent pills. No outlines, no inset shadows. Every interactive surface
+   transitions; motion-first. The .dark class on <html> flips everything.
    ───────────────────────────────────────────────────────────────────────── */
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -58,17 +58,9 @@
   --shadow-card: 0 1px 2px oklch(0.35 0.06 280 / 4%), 0 8px 24px oklch(0.35 0.06 280 / 7%);
   --shadow-pop: 0 4px 12px oklch(0 0 0 / 6%), 0 20px 56px oklch(0.35 0.08 280 / 15%);
   --glow: oklch(0.6 0.13 285 / 8%);
-  /* neumorphic depth (ref screenshot): light source top-left. Raised = white
-     highlight + soft purple-gray drop; inset = the same pair carved inward. */
-  --nm-hi: oklch(1 0 0 / 90%);
-  --nm-lo: oklch(0.4 0.07 280 / 16%);
-  --nm-raised: -6px -6px 16px var(--nm-hi), 8px 8px 20px var(--nm-lo);
-  --nm-raised-sm: -3px -3px 8px var(--nm-hi), 4px 4px 10px var(--nm-lo);
-  --nm-inset: inset -3px -3px 8px var(--nm-hi), inset 3px 3px 8px oklch(0.4 0.07 280 / 12%);
   /* user chat bubble: brand-TINTED surface, not solid brand — text selection uses
      the global brand-tint ::selection, which is invisible on a solid-brand bg */
   --bubble-user: color-mix(in oklch, var(--color-brand) 8%, var(--color-card));
-  --bubble-user-border: color-mix(in oklch, var(--color-brand) 22%, var(--color-border));
 
   /* syntax highlighting (highlight.js), tuned to the palette */
   --hl-comment: oklch(0.55 0.02 280);
@@ -103,14 +95,7 @@
   --shadow-card: 0 1px 2px oklch(0 0 0 / 22%), 0 10px 28px oklch(0 0 0 / 26%);
   --shadow-pop: 0 4px 16px oklch(0 0 0 / 32%), 0 28px 72px oklch(0 0 0 / 42%);
   --glow: oklch(0.74 0.12 285 / 7%);
-  /* dark neumorphism: highlight is a whisper, depth comes from the drop */
-  --nm-hi: oklch(1 0 0 / 5%);
-  --nm-lo: oklch(0 0 0 / 45%);
-  --nm-raised: -5px -5px 14px var(--nm-hi), 8px 8px 20px var(--nm-lo);
-  --nm-raised-sm: -2.5px -2.5px 7px var(--nm-hi), 4px 4px 10px var(--nm-lo);
-  --nm-inset: inset -2.5px -2.5px 7px var(--nm-hi), inset 3px 3px 8px oklch(0 0 0 / 35%);
   --bubble-user: color-mix(in oklch, var(--color-brand) 14%, var(--color-card));
-  --bubble-user-border: color-mix(in oklch, var(--color-brand) 28%, var(--color-border));
 
   --hl-comment: oklch(0.62 0.02 278);
   --hl-keyword: oklch(0.75 0.12 300);
@@ -197,29 +182,8 @@
 @utility card-shadow { box-shadow: var(--shadow-card); }
 @utility pop-shadow { box-shadow: var(--shadow-pop); }
 
-/* neumorphic surfaces (soft UI, ref screenshot 2026-07-14): depth from dual
-   shadows, no borders. Raised for cards/buttons, inset for carved panels. */
-@utility nm-raised { background: var(--color-card); box-shadow: var(--nm-raised); }
-@utility nm-raised-sm { background: var(--color-card); box-shadow: var(--nm-raised-sm); }
-@utility nm-inset { box-shadow: var(--nm-inset); }
-/* composer focus: keep the raised depth, add a soft brand halo around it */
-@utility nm-focus-halo {
-  &:focus-within {
-    box-shadow: var(--nm-raised),
-      0 0 0 4px color-mix(in oklch, var(--color-brand) 12%, transparent);
-  }
-}
-/* the screenshot's glowing primary button: solid brand + brand-tinted bloom */
-@utility nm-primary {
-  background: var(--color-brand);
-  color: var(--color-brand-fg);
-  box-shadow: 0 6px 18px color-mix(in oklch, var(--color-brand) 45%, transparent),
-    -2px -2px 6px var(--nm-hi);
-}
-
 @utility bubble-user {
   background: var(--bubble-user);
-  border: 1px solid var(--bubble-user-border);
   color: var(--color-foreground);
 }
 

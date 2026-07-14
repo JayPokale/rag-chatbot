@@ -46,7 +46,7 @@ export function Home({ onPick }: { onPick: (text: string) => void }) {
             onClick={() => onPick(s.text)}
             whileHover={{ y: -2 }}
             whileTap={{ scale: 0.98 }}
-            className="nm-raised-sm group flex items-start gap-3 rounded-2xl px-4 py-3.5 text-left text-sm text-card-foreground hover:shadow-(--nm-raised)"
+            className="group flex items-start gap-3 rounded-2xl bg-card px-4 py-3.5 text-left text-sm text-card-foreground card-shadow hover:pop-shadow"
           >
             <s.icon className="mt-0.5 size-4 shrink-0 text-brand/70 transition-colors group-hover:text-brand" />
             <span className="line-clamp-2 text-muted-foreground transition-colors group-hover:text-foreground">

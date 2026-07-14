@@ -475,7 +475,7 @@ export default function App() {
               transition={{ type: "spring", stiffness: 400, damping: 28 }}
               onClick={() => scrollToBottom("smooth")}
               aria-label="Scroll to latest message"
-              className="nm-raised absolute bottom-32 left-1/2 z-10 grid size-9 place-items-center rounded-full text-muted-foreground transition-colors hover:text-foreground"
+              className="absolute bottom-32 left-1/2 z-10 grid size-9 place-items-center rounded-full bg-card text-muted-foreground pop-shadow transition-colors hover:text-foreground"
             >
               <ArrowDown className="size-4" />
             </motion.button>

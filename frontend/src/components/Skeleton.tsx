@@ -3,7 +3,7 @@
 
 export function AnswerSkeleton() {
   return (
-    <div className="nm-raised w-full rounded-3xl p-5 sm:p-6" aria-hidden="true">
+    <div className="w-full rounded-2xl bg-card p-5 card-shadow sm:p-6" aria-hidden="true">
       <div className="space-y-2.5">
         <div className="skeleton h-3.5 w-11/12" />
         <div className="skeleton h-3.5 w-full" />
