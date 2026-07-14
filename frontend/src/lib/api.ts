@@ -80,12 +80,22 @@ export interface ChatMsg {
   content: string;
 }
 
+/** Session cookie expired / browser reopened -> the API answers 401. Bounce to
+ *  "/" so the auth middleware serves the login page, instead of surfacing a
+ *  misleading "is the backend running?" error in the chat. */
+function bounceOn401(r: Response): boolean {
+  if (r.status !== 401) return false;
+  window.location.href = "/";
+  return true;
+}
+
 export async function queryApi(query: string, history: ChatMsg[] = []): Promise<Answer> {
   const r = await fetch("/query", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query, history }),
   });
+  if (bounceOn401(r)) return new Promise(() => {}); // page is navigating away
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
@@ -109,6 +119,8 @@ export interface StreamHandlers {
   onFinal?: (a: Answer) => void;
   onError?: (msg: string) => void;
   onStatus?: (s: StreamStatus) => void;
+  /** live reasoning trace (thinking mode) — display-only, never part of the answer */
+  onThink?: (t: string) => void;
 }
 
 /** POST /query/stream and dispatch SSE events (status* -> meta -> token* -> final).
@@ -133,6 +145,7 @@ export async function streamQuery(
     if ((e as Error)?.name === "AbortError") return; // user stopped — silent
     throw e;
   }
+  if (bounceOn401(r)) return; // login expired — navigating to the login page
   if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
 
   const reader = r.body.getReader();
@@ -161,6 +174,7 @@ export async function streamQuery(
       }
       if (ev.type === "meta") h.onMeta?.(ev as unknown as StreamMeta);
       else if (ev.type === "token") h.onToken?.(ev.text as string);
+      else if (ev.type === "think") h.onThink?.(ev.text as string);
       else if (ev.type === "final") h.onFinal?.(ev.answer as Answer);
       else if (ev.type === "error") h.onError?.(ev.message as string);
       else if (ev.type === "status") h.onStatus?.(ev as unknown as StreamStatus);
@@ -170,12 +184,14 @@ export async function streamQuery(
 
 export async function getDocument(docId: string): Promise<GstDocument> {
   const r = await fetch(`/document/${encodeURIComponent(docId)}`);
+  if (bounceOn401(r)) return new Promise(() => {});
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
 
 export async function getSection(docId: string, chunkId: string): Promise<RenderedSection> {
   const r = await fetch(`/section/${encodeURIComponent(docId)}/${encodeURIComponent(chunkId)}`);
+  if (bounceOn401(r)) return new Promise(() => {});
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }

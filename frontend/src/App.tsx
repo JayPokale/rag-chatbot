@@ -34,6 +34,9 @@ export default function App() {
   const [thinking, setThinking] = useState(() => localStorage.getItem("gst-thinking") === "1");
   const [docReq, setDocReq] = useState<DocRequest | null>(null);
   const [steps, setSteps] = useState<StreamStatus[]>([]);
+  // live reasoning trace for the in-flight answer. Deliberately NOT in the chat
+  // store: it must never persist to chats.json or sync across devices.
+  const [thoughts, setThoughts] = useState("");
   const [health, setHealth] = useState<{ ok: boolean; chunks: number } | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
@@ -167,20 +170,29 @@ export default function App() {
     addTurn(id, { kind: "draft", text: "" });
     setBusy(true);
     setSteps([]);
+    setThoughts("");
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     inflightId.current = id;
 
     // token flushes are coalesced per animation frame — one render per frame, not per SSE chunk
     let draft = "";
+    let think = "";
     let raf = 0;
+    let rafT = 0;
     const flush = () => {
       raf = 0;
       updateLast(id, { kind: "draft", text: draft });
     };
+    const flushThink = () => {
+      rafT = 0;
+      setThoughts(think);
+    };
     const settle = () => {
       if (raf) cancelAnimationFrame(raf);
+      if (rafT) cancelAnimationFrame(rafT);
       raf = 0;
+      rafT = 0;
     };
 
     try {
@@ -192,8 +204,13 @@ export default function App() {
             draft += t;
             if (!raf) raf = requestAnimationFrame(flush);
           },
+          onThink: (t) => {
+            think += t;
+            if (!rafT) rafT = requestAnimationFrame(flushThink);
+          },
           onFinal: (answer) => {
             settle();
+            setThoughts("");
             updateLast(id, { kind: "bot", answer, at: Date.now() });
           },
           onError: (msg) => {
@@ -263,6 +280,7 @@ export default function App() {
     // drop the in-progress draft placeholder — whole answer or nothing
     if (inflightId.current) removeLast(inflightId.current);
     setSteps([]);
+    setThoughts("");
     setBusy(false);
   }
 
@@ -413,7 +431,7 @@ export default function App() {
                       />
                     );
                   } else if (t.kind === "draft") {
-                    body = <StreamingAnswer text={t.text} steps={steps} />;
+                    body = <StreamingAnswer text={t.text} steps={steps} thinking={thoughts} />;
                   } else {
                     body = (
                       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">

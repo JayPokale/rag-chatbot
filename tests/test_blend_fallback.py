@@ -144,8 +144,9 @@ def test_stream_fallback_never_leaks_stub_tokens(monkeypatch):
     monkeypatch.setattr(pl, "_retrieve_for_route", lambda qa, r: ([], r.value))
     monkeypatch.setattr(pl, "_crag_loop", lambda hits, qa, r, rn: ([], False))  # no re-retrieve
     monkeypatch.setattr("gst_rag.llm.generate.blended_answer_stream",
-                        lambda q, hits=None, web=None, computed=None:
-                        iter(["[STUB ANSWER] no live LLM"]))
+                        lambda q, hits=None, web=None, computed=None, emit_think=False:
+                        iter([("answer", "[STUB ANSWER] no live LLM")] if emit_think
+                             else ["[STUB ANSWER] no live LLM"]))
     monkeypatch.setattr("gst_rag.orchestration.gather_web", lambda q, qa: (None, None))
     # classic chain's general tier must also fail (a live .env LLM would otherwise answer)
     monkeypatch.setattr(pl, "_general_fallback_answer", lambda *a, **k: None)

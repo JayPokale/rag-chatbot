@@ -78,10 +78,20 @@ def _strip_think(text: str) -> str:
     return cleaned.strip()
 
 
-def _iter_answer_tokens(gen):
+def _iter_answer_tokens(gen, emit_think: bool = False):
     """Filter a thinking-mode token stream down to ANSWER tokens. The reasoning
     phase (tagless when the template prefilled '<think>' — see _strip_think) is
-    buffered, never yielded, and the stream goes live at '</think>'.
+    buffered, never yielded as answer, and the stream goes live at '</think>'.
+
+    emit_think=False (default): yields plain answer strings, reasoning silently
+    dropped — the original contract.
+    emit_think=True: yields ('think', text) / ('answer', text) tuples so the UI
+    can show the reasoning phase LIVE instead of a dead caret for the whole
+    trace (staging feedback 2026-07-14: a minute of 'nothing is happening').
+    Think text is surfaced with a len('</think>')-1 holdback so a close tag
+    split across tokens can never leak into the think channel; the ANSWER
+    channel is byte-identical to emit_think=False, so nothing new can reach the
+    saved answer.
 
     If the tag never arrives, `gen`'s return value (finish_reason, via
     StopIteration) disambiguates the two tagless cases:
@@ -89,7 +99,9 @@ def _iter_answer_tokens(gen):
       answer beats shipping raw chain-of-thought to a tester (observed live).
     - otherwise: a reasoning-parser endpoint put the trace in .reasoning_content
       and .content was pure answer — flush the tag-stripped buffer."""
+    _TAG = "</think>"
     buf, live = "", False
+    sent = 0        # chars of buf already surfaced on the think channel
     finish = None
     it = iter(gen)
     while True:
@@ -99,16 +111,23 @@ def _iter_answer_tokens(gen):
             finish = s.value
             break
         if live:
-            yield tok
+            yield ("answer", tok) if emit_think else tok
             continue
         buf += tok
         low = buf.lower()
-        end = low.find("</think>")
+        end = low.find(_TAG)
         if end >= 0:
+            if emit_think and end > sent:
+                yield ("think", buf[sent:end])
             live = True
-            rest = buf[end + len("</think>"):].lstrip("\n")
+            rest = buf[end + len(_TAG):].lstrip("\n")
             if rest:
-                yield rest
+                yield ("answer", rest) if emit_think else rest
+        elif emit_think:
+            safe = len(buf) - (len(_TAG) - 1)
+            if safe > sent:
+                yield ("think", buf[sent:safe])
+                sent = safe
     if not live and buf:
         if finish == "length":
             log.warning("thinking stream truncated mid-reasoning (%d chars buffered, "
@@ -116,7 +135,7 @@ def _iter_answer_tokens(gen):
             return
         out = _strip_think(buf)
         if out:
-            yield out
+            yield ("answer", out) if emit_think else out
 
 
 def _is_reasoning_model(model_id: str) -> bool:
@@ -374,11 +393,18 @@ class LLMClient:
         model: str = "primary",
         temperature: float = 0.1,
         max_tokens: int = 1000,
+        emit_think: bool = False,
     ):
         """Yield answer tokens as they arrive (OpenAI-compatible SSE). Falls back to
-        a single whole-string yield for the stub / on stream failure."""
+        a single whole-string yield for the stub / on stream failure.
+
+        emit_think=True changes the contract to ('think'|'answer', text) tuples on
+        EVERY path (stub and error fallback included), so callers can show the
+        reasoning phase live. With thinking off there are simply no 'think' items."""
+        def _tag(g):
+            return ((("answer", t) for t in g) if emit_think else g)
         if not self._real:
-            yield self._stub(prompt)
+            yield from _tag([self._stub(prompt)])
             return
         msgs = []
         if system:
@@ -394,14 +420,16 @@ class LLMClient:
         try:
             gen = self._post_stream(self.base_url, self.api_key, mid,
                                     msgs, temperature, max_tokens, self._reff(mid), self._verify)
-            # thinking mode: suppress the reasoning phase; only answer tokens stream
-            yield from (_iter_answer_tokens(gen) if thinking else gen)
+            # thinking mode: the reasoning phase never reaches the answer channel;
+            # emit_think surfaces it as tagged 'think' items instead of dropping it
+            yield from (_iter_answer_tokens(gen, emit_think=emit_think)
+                        if thinking else _tag(gen))
         except Exception as e:  # pragma: no cover
             log.error("LLM stream failed (%s); falling back to non-stream", e)
             try:
-                yield self.complete(prompt, system, model, temperature, max_tokens)
+                yield from _tag([self.complete(prompt, system, model, temperature, max_tokens)])
             except Exception:
-                yield self._stub(prompt)
+                yield from _tag([self._stub(prompt)])
 
     @staticmethod
     def _post_stream(base_url: str, api_key: str, model: str, msgs: list,

@@ -873,6 +873,7 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
 
       {"type": "status", "stage", "label", "count"?}         — per-stage progress, before meta
       {"type": "meta",  "route", "confidence", "abstained"}   — once, after the gate
+      {"type": "think", "text"}                               — live reasoning trace (thinking on)
       {"type": "token", "text"}                               — draft tokens, live
       {"type": "final", "answer": <Answer dict>}              — verified + cited
 
@@ -880,6 +881,11 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
     streamed tokens are an UNVERIFIED draft; the `final` event carries the
     verifier outcome, citations and any grounding warning. Non-streamed routes
     (cache / rate / abstain) emit meta + final with no token events.
+
+    `think` events are DISPLAY-ONLY: the reasoning phase used to be silently
+    buffered (thinking mode left the UI caret dead for the whole trace —
+    staging feedback 2026-07-14), now it streams as its own channel. It is
+    never accumulated into the draft, the saved answer, or the chat store.
     """
     import time as _t
     import uuid
@@ -1072,10 +1078,18 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
             conf = max(confidence, floor)
             bhits = (hits or [])[:5]
             tokens = blended_answer_stream(qa.normalized, bhits, web=wr,
-                                           computed=computed_note)
-            # peek before emitting meta: a stubbed LLM yields one "[STUB…" chunk, which
-            # must not stream to the UI — fall through to the classic chain instead.
-            first = next(tokens, "")
+                                           computed=computed_note, emit_think=True)
+            # peek the first ANSWER chunk before emitting meta: a stubbed LLM yields one
+            # "[STUB…" chunk, which must not stream to the UI — fall through to the
+            # classic chain instead. Reasoning ('think') items pass through live while
+            # peeking, so a thinking-mode trace shows even before the route commits.
+            first = ""
+            for kind, tok in tokens:
+                if kind == "think":
+                    yield {"type": "think", "text": tok}
+                    continue
+                first = tok
+                break
             if first and not _is_stub(first):
                 yield {"type": "meta", "route": fb_route, "confidence": conf,
                        "abstained": False}
@@ -1084,7 +1098,10 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
                               "general knowledge…")
                 parts = [first]
                 yield {"type": "token", "text": first}
-                for tok in tokens:
+                for kind, tok in tokens:
+                    if kind == "think":
+                        yield {"type": "think", "text": tok}
+                        continue
                     parts.append(tok)
                     yield {"type": "token", "text": tok}
                 # strip fixes the SAVED answer; the streamed draft may briefly show the
@@ -1139,9 +1156,15 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
     from .llm.generate import generate_answer_stream
 
     yield _status("generate", "Writing a grounded answer…")
-    tokens, ctx = generate_answer_stream(qa.normalized, hits, computed=computed_note)
+    tokens, ctx = generate_answer_stream(qa.normalized, hits, computed=computed_note,
+                                         emit_think=True)
     parts: list[str] = []
-    for tok in tokens:
+    for kind, tok in tokens:
+        if kind == "think":
+            # live reasoning trace — display-only side channel, never appended to
+            # `parts`, so it structurally cannot reach the saved answer
+            yield {"type": "think", "text": tok}
+            continue
         parts.append(tok)
         yield {"type": "token", "text": tok}
     # thinking-on streams a <think>…</think> block ahead of the answer; the UI shows the
@@ -1161,11 +1184,20 @@ def answer_query_stream(query: str, history: list[dict] | None = None,
         wide_n = int(s.p("generation", "retry_max_blocks", default=8))
         wide_hits = hits + _named_retry_extras(qa, {h.chunk.chunk_id for h in hits})
         if len(wide_hits) > len(hits):
+            # the draft already streamed; this retry is non-streamed and slow — say so,
+            # or the UI caret just freezes with no explanation (tester 2026-07-14)
+            yield _status("retry", "The draft wasn't fully supported by the sources — "
+                                   "retrying with the complete named provisions…")
             from .llm.generate import generate_answer as _gen
             text2, ctx2 = _gen(qa.normalized, wide_hits[:wide_n + 6], computed=computed_note)
             if not _is_stub(text2) and not _looks_insufficient(text2):
                 hits, text, ctx = wide_hits[:wide_n + 6], text2, ctx2
     if not _is_stub(text) and _looks_insufficient(text):
+        # mid-answer route pivot: the streamed draft is being abandoned for the
+        # web/general tier. Non-streamed and slow — label the wait so the frozen
+        # caret has an explanation; the final event replaces the draft wholesale.
+        yield _status("fallback", "The documents don't fully cover this — switching to "
+                                  "official sources and general knowledge…")
         fb = _orchestrated_fallback(query, qa, route_name, confidence, hits=hits,
                                     computed=computed_note)
         if fb is not None:

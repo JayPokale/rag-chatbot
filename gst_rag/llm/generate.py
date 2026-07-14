@@ -60,9 +60,11 @@ def generate_answer(question: str, hits: list[RetrievalHit],
 
 
 def generate_answer_stream(question: str, hits: list[RetrievalHit],
-                           computed: str | None = None):
+                           computed: str | None = None, emit_think: bool = False):
     """Stream the draft answer. Returns (token_iterator, context_used). The caller
-    accumulates tokens; the final text is re-verified before being trusted."""
+    accumulates tokens; the final text is re-verified before being trusted.
+    emit_think=True switches the iterator to ('think'|'answer', text) tuples so the
+    reasoning phase can be surfaced live (see LLMClient.stream)."""
     s = get_settings()
     ctx = _with_computed(build_context(hits), computed)
     prompt = ANSWER_TEMPLATE.format(context=ctx, question=question)
@@ -72,6 +74,7 @@ def generate_answer_stream(question: str, hits: list[RetrievalHit],
         model="primary",
         temperature=s.p("generation", "temperature", default=0.1),
         max_tokens=s.p("generation", "max_tokens", default=1200),
+        emit_think=emit_think,
     )
     return tokens, ctx
 
@@ -150,9 +153,11 @@ def blended_answer(question: str, hits: list[RetrievalHit] | None = None,
 
 
 def blended_answer_stream(question: str, hits: list[RetrievalHit] | None = None,
-                          web=None, computed: str | None = None):
+                          web=None, computed: str | None = None,
+                          emit_think: bool = False):
     """Streaming twin of blended_answer, so fallback answers stream like grounded ones
-    instead of leaving the UI caret dead while a non-streamed tier chain runs."""
+    instead of leaving the UI caret dead while a non-streamed tier chain runs.
+    emit_think=True -> ('think'|'answer', text) tuples (see LLMClient.stream)."""
     s = get_settings()
     return get_llm().stream(
         _blend_prompt(question, hits, web, computed),
@@ -160,6 +165,7 @@ def blended_answer_stream(question: str, hits: list[RetrievalHit] | None = None,
         model="primary",
         temperature=s.p("general_fallback", "temperature", default=0.3),
         max_tokens=s.p("general_fallback", "max_tokens", default=700),
+        emit_think=emit_think,
     )
 
 

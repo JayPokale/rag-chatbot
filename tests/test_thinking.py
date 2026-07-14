@@ -113,3 +113,70 @@ def test_iter_answer_tokens_handles_fully_tagged_output():
 
     toks = ["<think>chain", " of thought</think>", "Hi", " there"]
     assert "".join(_iter_answer_tokens(_gen(toks, "stop"))) == "Hi there"
+
+
+# --- emit_think: live reasoning side-channel ('think'/'answer' tuples) ----------
+
+def _split(items):
+    items = list(items)   # materialise: two joins over a generator = empty second pass
+    think = "".join(t for k, t in items if k == "think")
+    answer = "".join(t for k, t in items if k == "answer")
+    return think, answer
+
+
+def test_emit_think_surfaces_reasoning_and_keeps_answer_identical():
+    from gst_rag.llm.client import _iter_answer_tokens
+
+    toks = ["step 1 ", "step 2</think>\n", "Ans", "wer."]
+    think, answer = _split(_iter_answer_tokens(_gen(toks, "stop"), emit_think=True))
+    assert answer == "Answer."                       # byte-identical to emit_think=False
+    assert think == "step 1 step 2"                  # trace surfaced, tag excluded
+
+    # think items must arrive BEFORE the stream ends (live, not flushed at the end)
+    items = []
+    gen = _iter_answer_tokens(_gen(toks, "stop"), emit_think=True)
+    items.append(next(gen))
+    assert items[0][0] == "think"                    # first token already surfaced
+
+
+def test_emit_think_holdback_never_leaks_split_close_tag():
+    from gst_rag.llm.client import _iter_answer_tokens
+
+    # '</think>' split across three tokens: no fragment of it may hit the think channel
+    toks = ["reasoning</th", "ink", ">Answer."]
+    think, answer = _split(_iter_answer_tokens(_gen(toks, "stop"), emit_think=True))
+    assert answer == "Answer."
+    assert think == "reasoning"
+
+
+def test_emit_think_truncated_reasoning_still_drops_answer():
+    from gst_rag.llm.client import _iter_answer_tokens
+
+    # budget died mid-reasoning: the trace streamed live (that's the point), but the
+    # ANSWER channel stays empty — nothing to save, nothing leaks into the final text
+    toks = ["Here's a thinking process: ", "analyze the question"]
+    think, answer = _split(_iter_answer_tokens(_gen(toks, "length"), emit_think=True))
+    assert answer == ""
+    assert think.startswith("Here's a thinking process")
+
+
+def test_emit_think_parser_mode_flushes_as_answer():
+    from gst_rag.llm.client import _iter_answer_tokens
+
+    # reasoning-parser endpoint: .content is pure answer, no tag ever arrives ->
+    # the end-of-stream flush must land on the ANSWER channel
+    toks = ["The threshold ", "is unchanged."]
+    _, answer = _split(_iter_answer_tokens(_gen(toks, "stop"), emit_think=True))
+    assert answer == "The threshold is unchanged."
+
+
+def test_stream_stub_respects_emit_think_contract():
+    # every stream() exit path must honour the tuple contract, stub included.
+    # _real is forced off directly — deriving it from env here would re-enter the
+    # lru_cached-Settings/.env trap that broke CI on the model-id test.
+    c = LLMClient()
+    c._real = False
+    items = list(c.stream("q", emit_think=True))
+    assert items and all(k == "answer" for k, _ in items)
+    plain = list(c.stream("q"))
+    assert plain and all(isinstance(t, str) for t in plain)
