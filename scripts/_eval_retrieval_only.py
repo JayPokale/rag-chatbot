@@ -26,6 +26,17 @@ def _route_and_retrieve(q):
 ROOT = Path(__file__).resolve().parent.parent
 items = yaml.safe_load((ROOT / "tests/eval/golden.yaml").read_text())["items"]
 
+# Rebuild the in-memory graph from the vector store — the SAME bootstrap the served
+# API runs at startup (gst_rag/api/main.py) and eval.py uses. WITHOUT it the graph is
+# empty, the named-provision precision guarantee is inactive (every §16(4)/§17(5) query
+# logs "no graph node"), and hit@k is UNDER-measured vs the real system — which is
+# exactly the collapse we saw. The 0.94 baseline was measured WITH the graph.
+from gst_rag.graph import get_graph  # noqa: E402
+from gst_rag.vectorstore import get_store  # noqa: E402
+
+_n = get_graph().replay(get_store().iter_chunks())
+print(f"graph replay: {_n} chunks -> {get_graph().node_count()} provisions\n")
+
 K = 6
 hits_ok = 0
 prov_recalls = []
