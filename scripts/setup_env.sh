@@ -24,7 +24,7 @@ PYBIN="${PYBIN:-python3}"
 if [ ! -x .venv/bin/python ]; then
   echo "==> creating .venv ..."
   if command -v uv >/dev/null 2>&1; then
-    uv venv --python 3.11 .venv
+    uv venv --seed --python 3.11 .venv   # --seed: uv omits pip/setuptools/wheel otherwise
   else
     "$PYBIN" -m venv .venv
   fi

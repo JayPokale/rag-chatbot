@@ -152,22 +152,43 @@ if [ "$chunks" = "0" ]; then
 fi
 
 # tunnel in foreground (same node -> reaches 127.0.0.1:8011).
-# cloudflared needs the account cert to resolve the tunnel NAME; on this box it
-# lives in the workspace (not ~/.cloudflared, which the container wipes). Set
-# TUNNEL_ORIGIN_CERT to that cert.pem — credentials JSONs are found in the same
-# dir. Or point TUNNEL_CONFIG at a config.yml to bypass name resolution entirely.
+# cloudflared needs the account cert to resolve the tunnel NAME plus its credentials
+# JSON. Both binary and cert are found by DISCOVERY so this runs on any box:
+#   H100 container -> /workspace/IITH_GST/Giridhar/.cloudflared (+ binary in ~/bin)
+#   A100 slurm     -> ~/jay_pokale/.cloudflared (= parent of the repo) or ~/.cloudflared
+# Override with TUNNEL_ORIGIN_CERT (cert path) or TUNNEL_CONFIG (a config.yml).
 echo "starting cloudflared (Ctrl-C to stop everything) ..."
-export PATH=$HOME/bin:$PATH
+
+# find the cloudflared BINARY: PATH, ~/bin, the .cloudflared next to/above the repo,
+# ~/.cloudflared, or the old workspace path. Bare `cloudflared` alone fails on the
+# slurm box, which ships the binary in ~/jay_pokale/.cloudflared/ (not on PATH).
+CF=""
+for c in cloudflared "$HOME/bin/cloudflared" \
+         "$(dirname "$PWD")/.cloudflared/cloudflared" "$HOME/.cloudflared/cloudflared" \
+         /workspace/IITH_GST/Giridhar/cloudflared; do
+  if command -v "$c" >/dev/null 2>&1 || [ -x "$c" ]; then CF="$c"; break; fi
+done
+if [ -z "$CF" ]; then
+  echo "!! cloudflared binary not found (PATH, ~/bin, */.cloudflared/, workspace)."
+  echo "   API is up on :8011 (pid $UVI). Ctrl-C to stop."
+  wait "$UVI"; exit 0
+fi
+echo "cloudflared: $CF"
+
 if [ -n "${TUNNEL_CONFIG:-}" ]; then
-  cloudflared tunnel --config "$TUNNEL_CONFIG" run
+  "$CF" tunnel --config "$TUNNEL_CONFIG" run
 else
-  if [ -z "${TUNNEL_ORIGIN_CERT:-}" ] && [ -f /workspace/IITH_GST/Giridhar/.cloudflared/cert.pem ]; then
-    export TUNNEL_ORIGIN_CERT=/workspace/IITH_GST/Giridhar/.cloudflared/cert.pem
+  # find the account cert.pem the same portable way (unless already set)
+  if [ -z "${TUNNEL_ORIGIN_CERT:-}" ]; then
+    for cert in "$(dirname "$PWD")/.cloudflared/cert.pem" "$HOME/.cloudflared/cert.pem" \
+                /workspace/IITH_GST/Giridhar/.cloudflared/cert.pem; do
+      [ -f "$cert" ] && { export TUNNEL_ORIGIN_CERT="$cert"; break; }
+    done
   fi
   # without a config file cloudflared has NO ingress rules and 503s every request
   # (observed 2026-07-14: tunnel up, site dead) — --url supplies the single origin
   # inline so no config.yml is needed.
-  cloudflared tunnel run --protocol http2 --url http://127.0.0.1:8011 gst-demo
+  "$CF" tunnel run --protocol http2 --url http://127.0.0.1:8011 gst-demo
 fi
 
 # when cloudflared exits (Ctrl-C), stop uvicorn too

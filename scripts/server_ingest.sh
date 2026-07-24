@@ -53,7 +53,7 @@ elif [ -x /dev/shm/venv/bin/python ]; then
 else
   echo "==> no venv found — building .venv (first run) ..."
   if command -v uv >/dev/null 2>&1; then
-    uv venv --python 3.11 .venv
+    uv venv --seed --python 3.11 .venv   # --seed: uv omits pip/setuptools/wheel otherwise
   else
     python3 -m venv .venv
   fi

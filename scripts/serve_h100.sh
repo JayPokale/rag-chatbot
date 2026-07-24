@@ -100,7 +100,8 @@ echo "==> healthy on 127.0.0.1:$PORT  (indexed_chunks=$chunks)"
 # ---------------- cloudflared (foreground) ----------------
 # find the binary: PATH, repo dir, parent dir, or the Giridhar workspace
 CF=""
-for c in cloudflared ./cloudflared ../cloudflared /workspace/IITH_GST/Giridhar/cloudflared; do
+for c in cloudflared "$CF_CONFIG_DIR/cloudflared" ./cloudflared ../cloudflared \
+         "$HOME/.cloudflared/cloudflared" /workspace/IITH_GST/Giridhar/cloudflared; do
   if command -v "$c" >/dev/null 2>&1 || [ -x "$c" ]; then CF="$c"; break; fi
 done
 if [ -z "$CF" ]; then
