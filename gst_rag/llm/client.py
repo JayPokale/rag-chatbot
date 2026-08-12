@@ -161,7 +161,12 @@ def _is_reasoning_model(model_id: str) -> bool:
     trace unless told otherwise. Used to auto-apply Groq reasoning_effort="none" so no
     trace leaks (and the token budget isn't burned) when one is the single model."""
     m = model_id.lower()
-    return "qwen3" in m or "qwen/qwen" in m or "deepseek" in m or "-r1" in m
+    # "qwen-122b" is the served id for Qwen3-122B (a thinking model) on the A100 vLLM
+    # box — no "qwen3"/"qwen/qwen" substring, so it fell through and its <think>/"Thinking
+    # Process:" trace leaked straight into .content (verified 2026-08-12: /no_think is
+    # ignored by that build; only chat_template_kwargs.enable_thinking=false suppresses it).
+    return ("qwen3" in m or "qwen/qwen" in m or "qwen-122b" in m
+            or "deepseek" in m or "-r1" in m)
 
 
 def _retry_after(resp: "httpx.Response") -> float:
